@@ -37,7 +37,16 @@ in
   security.sudo-rs = {
     enable = true;
     execWheelOnly = true;
+    extraConfig = "Defaults !pwfeedback";
   };
+
+  # Prioritize uutils-coreutils-noprefix over coreutils.
+  # https://wiki.nixos.org/wiki/Uutils#Installation
+  environment.systemPackages = [
+    (lib.hiPrio pkgs.uutils-coreutils-noprefix)
+    (lib.hiPrio pkgs.uutils-diffutils)
+    (lib.hiPrio pkgs.uutils-findutils)
+  ];
 
   # Disable coredump
   systemd.coredump.enable = lib.mkDefault false;
