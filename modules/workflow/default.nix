@@ -4,7 +4,9 @@
 { config, pkgs, lib, ... }:
 let
   cfg = config.my.system.workflow;
-  package = pkgs.multiverse.versions.n8n."2.39.6"; # Pinned: build is too long
+
+  # package = pkgs.multiverse.versions.n8n."2.39.6" # Pinned: build is too long
+  package = pkgs.stable.n8n;
 in {
   options.my.system.workflow = {
     enable = lib.mkEnableOption "Whether to enable workflow daemon.";
