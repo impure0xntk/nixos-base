@@ -111,6 +111,7 @@ in {
           MEMOS_DATA=${cfg.dataDir}
           MEMOS_DRIVER=sqlite
           MEMOS_INSTANCE_URL=http://${cfg.host}:${toString cfg.port}
+          MEMOS_WEBHOOK_PRIVATE_NETWORK_ALLOWLIST=${cfg.host}
         '';
         # Apply declarative configuration after the server has started and
         # created its database. Settings come from a Nix store directory,
