@@ -1,22 +1,25 @@
-{ config, pkgs, lib, ... }:
+{ config, lib, inputs, ... }:
 let
   cfg = config.my.system.ai.bot;
-  officialOptions = (builtins.fetchTarball {
-    url = "https://github.com/zeroclaw-labs/zeroclaw/archive/c107d55a51757b8a0ce726d123418b37b94db900.tar.gz";
-    sha256 = "sha256-7jfu6Woz8/odlBsf1kpE0hrKjM278UoBqCzX66MooPQ=";
-  }) + "/nix/module.nix";
 in {
-  imports = [ officialOptions ];
+  imports = [ inputs.hermes-agent.nixosModules.default ];
 
   options.my.system.ai.bot = {
-    enable = lib.mkEnableOption "Whether to enable bot.";
-    instances = lib.mkOption {
+    enable = lib.mkEnableOption "Whether to enable Hermes Agent bot.";
+
+    settings = lib.mkOption {
       type = lib.types.attrs;
-      description = "instance settings. see https://github.com/zeroclaw-labs/zeroclaw/tree/master/nix";
+      default = { };
+      description = ''
+        Additional settings for Hermes Agent, merged into services.hermes-agent.
+        Hermes config.yaml settings go in settings.settings.
+      '';
     };
   };
 
   config = lib.mkIf cfg.enable {
-    services.zeroclaw.instances = cfg.instances;
+    services.hermes-agent = {
+      enable = true;
+    } // cfg.settings;
   };
 }
