@@ -6,7 +6,18 @@ let
   cfg = config.my.system.workflow;
 
   # package = pkgs.multiverse.versions.n8n."2.39.6" # Pinned: build is too long
-  package = pkgs.stable.n8n;
+  package = pkgs.stable.n8n.overrideAttrs (prev: {
+    pnpmDeps = pkgs.fetchPnpmDeps {
+      inherit (prev) pname version src;
+      hash = prev.pnpmDeps.hash or "sha256-DP5B1kr/NhEy77DjQz3mjp11fbytfH3V1BIt5LiHExs=";
+      fetcherVersion = 4;
+      prePnpmInstall = ''
+        pnpm config set fetch-timeout 600000
+        pnpm config set fetch-retries 5
+        pnpm config set fetch-retry-maxtimeout 120000
+      '';
+    };
+  });
 in {
   options.my.system.workflow = {
     enable = lib.mkEnableOption "Whether to enable workflow daemon.";
