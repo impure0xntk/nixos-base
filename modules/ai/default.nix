@@ -8,11 +8,19 @@ let
   cfg = config.my.system.ai;
   cfgProxy = config.my.system.networks.proxy;
 
-  defaultModels = import ./litellm/models.nix { inherit lib;};
+  defaultModels = import ./litellm/models.nix { inherit lib; };
+
+  # Routes become `router_settings.model_group_alias` + `router_settings.fallbacks`.
+  # The target stays a served id (e.g. `openrouter/...`) so the provider wildcard
+  # deployment still owns the api key; only the alias is new to LiteLLM.
+  model_group_alias = lib.mapAttrs (_: route: route.model) cfg.proxy.routes;
+  fallbacks = lib.mapAttrsToList (name: route: { ${name} = route.fallbacks; }) (
+    lib.filterAttrs (_: route: route.fallbacks != [ ]) cfg.proxy.routes
+  );
 
   settingsDefault = {
     litellm_settings = {
-      num_retries = 5;
+      num_retries = 3;
       cache = true;
       cache_params = {
         type = "local";
@@ -24,9 +32,11 @@ let
     model_list = cfg.proxy.model_list ++ defaultModels;
     router_settings = {
       base_delay = 3;
-      max_delay = 15;
+      max_delay = 10;
       jitter = true;
-    };
+    }
+    // lib.optionalAttrs (model_group_alias != { }) { inherit model_group_alias; }
+    // lib.optionalAttrs (fallbacks != [ ]) { inherit fallbacks; };
   };
   settingsAll = lib.recursiveUpdate settingsDefault cfg.proxy.settings;
 in
@@ -54,6 +64,39 @@ in
         type = lib.types.listOf lib.types.attrs;
         default = [ ];
         description = "List of models to be enabled in LiteLLM.";
+      };
+      routes = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              model = lib.mkOption {
+                type = lib.types.str;
+                description = ''
+                  Served model id this name resolves to. Keep a provider-prefixed id
+                  (for example `openrouter/...`) so an existing wildcard deployment
+                  owns the credentials; a bare id needs its own deployment.
+                '';
+              };
+              fallbacks = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                description = ''
+                  Models tried in order when `model` fails. Names resolve the same way
+                  as a request, so provider wildcards keep their prefix (use
+                  `orcarouter/free`, never `orcarouter/orcarouter/free`).
+                '';
+              };
+            };
+          }
+        );
+        default = { };
+        description = "Custom LiteLLM model names with optional fallbacks.";
+        example = {
+          "my/free" = {
+            model = "openrouter/baidu/ernie-5.5-flash-preview:free";
+            fallbacks = [ "orcarouter/orcarouter/free" ];
+          };
+        };
       };
       environmentFilePath = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
@@ -89,7 +132,8 @@ in
         LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY = "true";
 
         CHATGPT_TOKEN_DIR = "/var/lib/litellm/chatgpt";
-      } // (lib.optionalAttrs (cfgProxy != "") {
+      }
+      // (lib.optionalAttrs (cfgProxy != "") {
         HTTPS_PROXY = cfgProxy;
       });
     };
