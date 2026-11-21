@@ -206,9 +206,6 @@ in
           mkdir -p $out
           ln -s ${leanCtxConfigPath} $out/config.toml
         '';
-        LEAN_CTX_DATA_DIR = "/var/lib/lean-ctx/share";
-        LEAN_CTX_STATE_DIR = "/var/lib/lean-ctx/state";
-        LEAN_CTX_CACHE_DIR = "/var/cache/lean-ctx";
       };
       serviceConfig = hardening // {
         ExecStart = lib.concatStringsSep " " [
