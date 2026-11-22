@@ -1,11 +1,11 @@
 {
   inputs = {
-    nixos.url = "github:Nixos/nixpkgs/nixos-25.11";
-    nixpkgs.url = "github:Nixos/nixpkgs/release-25.11";
+    nixos.url = "github:Nixos/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:Nixos/nixpkgs/release-26.05";
     nixpkgs-unstable.url = "github:Nixos/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     home-manager = {
-      url = "github:nix-community/home-manager/release-25.11";
+      url = "github:nix-community/home-manager/release-26.05";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixos-wsl = {
@@ -57,7 +57,9 @@
           pkgs = import nixpkgs {
             inherit system;
             config.allowUnfree = true;
-            overlays = inputs.nix-pkgs.overlays.${system};
+            # nix-pkgs exports one overlay function per system, but nixpkgs
+            # requires a list of overlays.
+            overlays = [ inputs.nix-pkgs.overlays.${system} ];
           };
           lib = inputs.nix-lib.lib.${system};
         in
