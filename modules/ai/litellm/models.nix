@@ -26,7 +26,7 @@ let
 in [
   (wildcard "chatgpt")
   (wildcardWithApiKey "groq" "GROQ_API_KEY")
-  (wildcardOpenAIWithApiKey "opencode-zen" "https://opencode.ai/inference/openai/v1" "OPENCODE_ZEN_API_KEY")
+  (wildcardWithApiKey "gemini" "GEMINI_API_KEY")
   (wildcardWithApiKey "openrouter" "OPENROUTER_API_KEY")
   (wildcardOpenAIWithApiKey "orcarouter" "https://api.orcarouter.ai/v1" "ORCAROUTER_API_KEY")
   rec {

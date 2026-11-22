@@ -28,6 +28,8 @@ let
         # disk_cache_dir = "/tmp/litellm-cache";
       };
       drop_params = true;
+
+      thought_signature_in_tool_call_id = false; # for gemini
     };
     model_list = cfg.proxy.model_list ++ defaultModels;
     router_settings = {
