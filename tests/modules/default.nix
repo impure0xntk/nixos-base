@@ -4,6 +4,7 @@ let
 in {
   core-default = mkTest ./core/default.nix;
   cloud-oci-agent = mkTest ./cloud/oci.nix;
+  knowledgebase-notediscovery = mkTest ./knowledgebase/default.nix;
   # core-minimal = mkTest ./core/minimal.nix;
   # core-memory-management = mkTest ./core/memory-management.nix;
   # core-ntp = mkTest ./core/ntp.nix;

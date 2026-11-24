@@ -184,6 +184,10 @@ in
     .packages.x86_64-linux.default;
     args = [ ];
   };
+  notediscovery = {
+    # Add NOTEDISCOVERY_ URL
+    command = pkgs.my.notediscovery.mcp;
+  };
   vscode = {
     # see the bottom of this file
     command = lib.getExe pkgs.mcp-remote;
