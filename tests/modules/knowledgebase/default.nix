@@ -61,6 +61,12 @@ pkgsWithNotediscovery.testers.runNixOSTest {
           DEFAULT_THEME = "dark";
           UPLOAD_MAX_IMAGE_MB = "42";
         };
+        versionControl = {
+          enable = true;
+          # Local-only: push needs a reachable remote, and the vault commits are
+          # what this test asserts on.
+          push = false;
+        };
       };
     };
 
@@ -112,5 +118,38 @@ pkgsWithNotediscovery.testers.runNixOSTest {
         "| grep -qF 'NOTEDISCOVERY_CONFIG=${configFile}'"
     )
     machine.succeed("grep -q TestVault ${configFile}")
+
+    # Version control: the timer drives the unit and nothing else, so the
+    # schedule is asserted on the timer and the run is triggered by hand.
+    machine.succeed("systemctl is-enabled notediscovery-vcs.timer | grep -q enabled")
+    machine.succeed("systemctl show notediscovery-vcs.timer -p Unit | grep -q notediscovery-vcs.service")
+    machine.succeed(
+        "systemctl show notediscovery-vcs -p ProtectSystem | grep -q strict"
+    )
+    # The vault is the only writable path, as it is for the app itself.
+    machine.succeed(
+        "systemctl show notediscovery-vcs -p ReadWritePaths "
+        "| grep -q '/var/lib/notediscovery/notes'"
+    )
+
+    git_bin = "${lib.getBin pkgs.git}/bin/git"
+    notes_dir = "/var/lib/notediscovery/notes"
+
+    # One manual run turns whatever is in the vault into a commit, which is the
+    # behaviour the timer repeats on its calendar. Called through its store path
+    # because the VM has no git on PATH of its own.
+    machine.succeed(f"echo 'hello' > {notes_dir}/first.md")
+    machine.succeed("systemctl start notediscovery-vcs.service")
+    machine.succeed(f"{git_bin} -C {notes_dir} log -1 --pretty=%an | grep -qx NoteDiscovery")
+    machine.succeed(f"[ -z \"$({git_bin} -C {notes_dir} status --porcelain)\" ]")
+
+    # A second run with nothing changed must not fail on an empty commit.
+    machine.succeed("systemctl start notediscovery-vcs.service")
+    machine.succeed(f"{git_bin} -C {notes_dir} rev-list --count HEAD | grep -qx 1")
+
+    # And a change after that lands as the next commit.
+    machine.succeed(f"echo 'again' >> {notes_dir}/first.md")
+    machine.succeed("systemctl start notediscovery-vcs.service")
+    machine.succeed(f"{git_bin} -C {notes_dir} rev-list --count HEAD | grep -qx 2")
   '';
 }
