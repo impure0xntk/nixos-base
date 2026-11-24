@@ -146,7 +146,7 @@ Tests will be rolled out in order of module criticality:
 - `modules/auth/default.nix`: Authentication settings verification
 - `modules/platform-config/default.nix`: Platform-specific configuration
 - `modules/gpu/default.nix`: GPU acceleration settings
-- `modules/cloud/default.nix`: Oracle Cloud Agent + OCI Bastion readiness (tested by `tests/modules/cloud/oci.nix`)
+- `modules/cloud/default.nix` (Oracle Cloud Agent) + `modules/cloud/bastion.nix` (OCI Bastion): covered by `tests/modules/cloud/oci.nix` (bastion node + agent-only negative node)
 - `modules/management/agent.nix`: Management agent service
 - `modules/management/manager.nix`: Management manager service
 - `modules/ai/bot/default.nix`: AI bot service verification

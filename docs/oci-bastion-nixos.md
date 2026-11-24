@@ -57,33 +57,86 @@ enables the following.
   revision, and checksum are the same artifacts used by void-oci's packaging
   (https://github.com/brdelphus/void-oci); they were downloaded directly and their
   `sha256sum` verified against upstream for both architectures.
-- `modules/cloud/default.nix`: runs the agent as a systemd service and
+- `modules/cloud/default.nix`: agent-only wiring — runs the service and
   generates `/etc/oracle-cloud-agent/agent.yml` (plugin execution paths point to a
   writable mirror at `/var/lib/oracle-cloud-agent/plugins`, because the Nix store is
-  read-only while the agent itself grants `cap_dac_override` to the bastions plugin),
-  hardens sshd for bastion use (public-key auth only, password auth off,
-  `authorizedKeysInHomedir = true` so session keys have a place to land), and
-  distributes durable bastion keys from `users.users.<u>.openssh.authorizedKeys.keys`
-  to `/etc/ssh/authorized_keys.d/<u>`.
-- `tests/modules/cloud/oci.nix`: a runNixOSTest. Even in a sandbox with no OCI
-  reachability, it verifies service unit enablement, plugin binary mirroring,
-  placement of `agent.yml` / `ExecStart`, that sshd's `authorizedkeysfile` includes
-  `%h/.ssh/authorized_keys`, and distribution of the durable key.
+  read-only while the agent itself grants file capabilities to the plugin binaries),
+  and mirrors plugin configs from the package into `/etc/oracle-cloud-agent/plugins/<p>/config.yml`.
+- `modules/cloud/bastion.nix`: everything Bastion-specific, inert unless
+  `my.system.cloud.oci.bastion.enable` is true. It implies the agent, adds the
+  `bastions` plugin to `my.system.cloud.oci.plugins`, hardens sshd for bastion use
+  (public-key auth only, password auth off, `authorizedKeysInHomedir = true` so
+  session keys have a place to land), distributes durable bastion keys from
+  `users.users.<u>.openssh.authorizedKeys.keys` to `/etc/ssh/authorized_keys.d/<u>`,
+  and creates `~/.ssh` for `bastion.targetUsers` via tmpfiles. Nothing here touches
+  an agent install that does not use Bastion.
+- `tests/modules/cloud/oci.nix`: a runNixOSTest with two nodes. `machine` enables
+  Bastion; even in a sandbox with no OCI reachability, it verifies service unit
+  enablement, plugin binary mirroring, placement of `agent.yml` / `ExecStart`, that
+  sshd's `authorizedkeysfile` includes `%h/.ssh/authorized_keys`, and distribution of
+  the durable key. `agentOnly` is the negative case: with only
+  `my.system.cloud.oci.enable` set, no `bastions` plugin, no `~/.ssh`, and no enabled
+  sshd may appear.
 
-Example usage (add to a machine configuration):
+Agent-only install (monitoring etc., no Bastion):
 
 ```nix
 my.system.cloud.oci = {
+  enable = true;
+  plugins = [ "gomon" ];   # bastions not included
+};
+```
+
+Example Bastion usage (add to a machine configuration):
+
+```nix
+my.system.cloud.oci.bastion = {
   enable = true;
   targetUsers = [ "alice" ];
   authorizedKeys.alice = [
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... <your bastion public key>"
   ];
-  # The default plugins are gomon + bastions only. unifiedmonitoring crash-loops
-  # on NixOS because the binary's OS allowlist does not include it, so it is not
-  # enabled by default.
+};
+# bastion.enable already adds `bastions`; set plugins only to add more.
+# unifiedmonitoring crash-loops on NixOS because the binary's OS allowlist does
+# not include it, so it is never enabled by default.
+```
+
+## 2.5 Reducing the agent footprint
+
+Upstream cadences assume a dedicated instance. On a small box slow them down
+through these options (all under `my.system.cloud.oci`):
+
+| Option | Upstream | What does |
+|------|------|-----------|
+| `pluginConfig.gomon.telemetryInterval` | `10s` | How often monitoring plugin samples CPU/memory/disk metrics. This the main wakeup source; `60s` or `300s` cuts proportionally. |
+| `pluginConfig.gomon.telemetryBatchSize` | `6` | Samples buffered per upload. Lower means more HTTP round trips; leave 6 and raise interval instead. |
+| `pluginConfig.bastions.controlPlaneCadence` | `10` | Multiples 60s between control-plane polls bastion sessions. Raise only if slower session updates tolerated. |
+| `healthCheckInterval` | `10m` | `pluginHealthCheckInterval`: how often the agent checks plugin health and restarts failed ones. |
+| `restartSec` | `15` | systemd `RestartSec`. Raise it where plugin cannot register would otherwise restart every few seconds. |
+| `cpuQuota` | none | systemd `CPUQuota`, e.g. `"20%"`. A cgroup ceiling: throttles rather than polling less, so treat as backstop. |
+| `memoryMax`, `nice`, `oomScoreAdjust` | none | systemd `MemoryMax`, `Nice`, `OOMScoreAdjust` for prioritising everything else on box. |
+
+Example:
+
+```nix
+my.system.cloud.oci = {
+  healthCheckInterval = "30m";
+  pluginConfig.gomon.telemetryInterval = "300s";
+  cpuQuota = "20%";
+  nice = 10;
+  restartSec = 300;
 };
 ```
+
+`pluginConfig` rewrites only top-level keys in the config.yml Oracle ships, so
+comments, nested blocks and keys you did not name keep upstream values. Keys a
+plugin does not recognise are ignored. After changing anything here run
+`systemctl restart oracle-cloud-agent` and check
+`/var/log/oracle-cloud-agent/agent.log`.
+
+If metrics not needed at all, drop the plugin instead: `plugins = [ ]` with
+`bastion.enable = true` keeps only Bastion.
 
 ### Caveats
 
@@ -98,6 +151,8 @@ my.system.cloud.oci = {
   `curl -H 'Snap-Device-Series: 16' https://api.snapcraft.io/v2/snaps/info/oracle-cloud-agent`,
   download the `.snap` for both architectures, run `sha256sum`, and update
   `rev`/`sha256` in `oracle-cloud-agent.nix`.
+- Running the agent without Bastion leaves `services.openssh` entirely alone; set it
+  up yourself in that case (the Bastion module is the only thing that enables sshd).
 
 ## 3. OCI-side setup
 
@@ -195,14 +250,14 @@ Oracle Cloud Agent tab in the console or use `ListInstanceAgentPlugins`. If
 
 ## 4. Applying to NixOS and verifying
 
-Set `my.system.cloud.oci.enable = true;` in the machine configuration and run
+Set `my.system.cloud.oci.bastion.enable = true;` in the machine configuration and run
 `nixos-rebuild switch`. For the first connection use the public IP and the root
 metadata key (the `fetch-ssh-keys` unit writes it once from IMDSv2 to
 `/root/.ssh/authorized_keys`); afterwards go through Bastion.
 
 ```bash
 ssh root@<instance-public-ip>
-sudo cp configuration.nix /etc/nixos/configuration.nix   # with my.system.cloud.oci enabled
+sudo cp configuration.nix /etc/nixos/configuration.nix   # with my.system.cloud.oci.bastion enabled
 sudo nixos-rebuild switch
 ```
 
@@ -277,9 +332,10 @@ already declared via `authorizedKeys` in section 2.
 |------|-----------|
 | Managed SSH fails immediately | The Bastion plugin is not enabled/not running. Set Bastion to ENABLED with `oci compute instance update --agent-config` and wait up to 10 minutes. |
 | Plugin stays `Stopped` | The private subnet lacks a service gateway/IGW/NAT and route rules. The agent cannot reach the control plane. |
-| `Permission denied (publickey)` | The client key is missing from `users.users.<u>.openssh.authorizedKeys.keys`, or `authorizedKeysInHomedir` is disabled. |
+| `Permission denied (publickey)` | The client key is missing from `users.users.<u>.openssh.authorizedKeys.keys` (set via `my.system.cloud.oci.bastion.authorizedKeys`), or `authorizedKeysInHomedir` is disabled. |
 | `Plugin Bastion not present` | The instance cannot fetch the plugin over the internet/service gateway (per Oracle's learning docs). |
-| `sshd` is not listening on 22 | Set `services.openssh.enable = true` and `openFirewall = true`. The NixOS firewall is opened by the sshd module. |
+| `sshd` is not listening on 22 | Set `services.openssh.enable = true` and `openFirewall = true`, or simply `my.system.cloud.oci.bastion.enable = true`. The NixOS firewall is opened by the sshd module. |
+| Any plugin reports `Unrecognized remote plugin message` and `monitoring.log` says `open /var/lib/oracle-cloud-agent/tmp/pluginNNN: no such file or directory` | The go-plugin handshake socket directory is missing. The agent points each plugin at `<statedir>/tmp` but nothing creates it, so every plugin aborts before the handshake. `preStart` creates it; make sure the unit actually ran its `preStart` (or create `/var/lib/oracle-cloud-agent/tmp` by hand when testing). |
 
 ## 7. Verification status (basis for this document)
 
