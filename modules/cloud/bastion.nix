@@ -9,7 +9,7 @@
 # The OCI-side half (enabling the Bastion plugin on the instance) is a control
 # plane action this module cannot perform; see docs/oci-bastion-nixos.md.
 
-{ config, lib, ... }:
+{ config, pkgs, lib, ... }:
 
 let
   cfg = config.my.system.cloud.oci;
@@ -24,6 +24,26 @@ let
   # directory: the file may be a symlink managed elsewhere (home-manager).
   # Users without a real home (/var/empty) cannot receive session keys anyway.
   injectableTargets = builtins.filter (u: config.users.users.${u}.home != "/var/empty") declaredTargets;
+
+  oracleCloudAgentOsRelease = pkgs.writeText "oracle-cloud-agent-os-release" ''
+    NAME="Oracle Linux Server"
+    VERSION="9.6"
+    ID="ol"
+    ID_LIKE="fedora"
+    VARIANT="Server"
+    VARIANT_ID="server"
+    VERSION_ID="9.6"
+    PLATFORM_ID="platform:el9"
+    PRETTY_NAME="Oracle Linux Server 9.6"
+    ANSI_COLOR="0;31"
+    CPE_NAME="cpe:/o:oracle:linux:9:6:server"
+    HOME_URL="https://linux.oracle.com/"
+    BUG_REPORT_URL="https://bugzilla.oracle.com/"
+    ORACLE_BUGZILLA_PRODUCT="Oracle Linux 9"
+    ORACLE_BUGZILLA_PRODUCT_VERSION=9.6
+    ORACLE_SUPPORT_PRODUCT="Oracle Linux"
+    ORACLE_SUPPORT_PRODUCT_VERSION="9.6"
+  '';
 in
 {
   options.my.system.cloud.oci.bastion = {
@@ -75,10 +95,6 @@ in
           config.users.users: ${lib.concatStringsSep ", " bastionCfg.targetUsers}.
         '';
       }
-      {
-        assertion = config.services.openssh.enable && config.services.openssh.authorizedKeysInHomedir;
-        message = "Bastion sessions need services.openssh.enable with authorizedKeysInHomedir true: the bastion plugin writes session keys into %h/.ssh/authorized_keys.";
-      }
     ];
 
     # sshd must accept pubkey logins with per-user writable authorized_keys so
@@ -87,9 +103,13 @@ in
     # instead of silently losing bastion access.
     services.openssh = {
       enable = lib.mkDefault true;
-      authorizedKeysInHomedir = lib.mkDefault true;
-      ports = lib.mkDefault [ 22 ];
+      ports = [ 22 ];
       openFirewall = lib.mkDefault true;
+
+      # By default, sshd watches 2 targets: [ "%h/.ssh/authorized_keys" "/etc/ssh/authorized_keys.d/%u"];
+      # Bastion validator expects only 1 target
+      authorizedKeysInHomedir = false;
+
       settings = {
         PasswordAuthentication = lib.mkDefault false;
         KbdInteractiveAuthentication = lib.mkDefault false;
@@ -109,5 +129,10 @@ in
     systemd.tmpfiles.rules = map (u: let uu = config.users.users.${u}; in
       "d ${uu.home}/.ssh 0700 ${u} ${uu.group} - -"
     ) injectableTargets;
+
+      # Bastion SSHD validation workaround
+    systemd.services.oracle-cloud-agent.serviceConfig.BindReadOnlyPaths = [
+      "${oracleCloudAgentOsRelease}:/etc/os-release"
+    ];
   };
 }
