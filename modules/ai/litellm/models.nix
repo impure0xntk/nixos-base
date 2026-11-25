@@ -15,7 +15,7 @@ let
       api_key = "os.environ/${api_key_name}";
     };
   };
-  wildcardOpenAIWithApiKey = modelName: api_base: api_key_name: rec {
+  wildcardOpenAIWithApiKey = modelName: api_base: api_key_name: {
     model_name = "${modelName}/*";
     litellm_params = {
       model = "openai/*";
@@ -25,20 +25,9 @@ let
   };
 in [
   (wildcard "chatgpt")
+  (wildcard "github_copilot")
   (wildcardWithApiKey "groq" "GROQ_API_KEY")
   (wildcardWithApiKey "gemini" "GEMINI_API_KEY")
   (wildcardWithApiKey "openrouter" "OPENROUTER_API_KEY")
   (wildcardOpenAIWithApiKey "orcarouter" "https://api.orcarouter.ai/v1" "ORCAROUTER_API_KEY")
-  rec {
-    model_name = "github_copilot/*";
-    litellm_params = {
-      model = model_name;
-      extra_headers = {
-        "editor-version" = "vscode/1.103.2";
-        "editor-plugin-version" = "copilot/1.155.0";
-        "Copilot-Integration-Id" = "vscode-chat";
-        "user-agent" = "GithubCopilot/1.155.0";
-      };
-    };
-  }
 ]
