@@ -13,6 +13,9 @@ modulesPath,
 
   networking.nftables.enable = lib.mkForce false; # nspawn does not support nftables.
 
+  # nixpkgs' filesystems module reads `fsType` to derive `device`.
+  boot.specialFileSystems."/proc".fsType = "proc";
+
   # From nspawn-nixos repository and image: https://github.com/tfc/nspawn-nixos
 
   # Installing a new system within the nspawn means that the /sbin/init script
