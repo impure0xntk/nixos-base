@@ -60,7 +60,7 @@ in
         // cfg.environmentVariables
       );
     };
-    systemd.services.ollama.environment = lib.optionalAttrs (config.wsl.enable) {
+    systemd.services.ollama.environment = lib.optionalAttrs ((builtins.hasAttr "wsl" config) && config.wsl.enable) {
       LD_LIBRARY_PATH = "/usr/lib/wsl/lib";
     };
   };
