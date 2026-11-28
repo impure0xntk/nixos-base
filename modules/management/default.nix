@@ -96,6 +96,11 @@ in
           default = [ ];
           description = "Pubkey";
         };
+        port = lib.mkOption {
+          type = lib.types.int;
+          default = 20022; # Change SSH port to avoid automated attacks.
+          description = "SSH server port for manager access.";
+        };
       };
       vpn = vpnOption;
     };

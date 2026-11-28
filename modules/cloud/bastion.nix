@@ -54,6 +54,12 @@ in
       Still requires the Bastion plugin enabled OCI-side
       (`oci compute instance update --agent-config ...`).
     '';
+    ports = lib.mkOption {
+      type = lib.types.listOf lib.types.int;
+      default = [];
+      example = [ 22 ];
+      description = "Port for bastion SSH access.";
+    };
     targetUsers = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [];
@@ -103,7 +109,7 @@ in
     # instead of silently losing bastion access.
     services.openssh = {
       enable = lib.mkDefault true;
-      ports = [ 22 ];
+      ports = bastionCfg.ports;
       openFirewall = lib.mkDefault true;
 
       # By default, sshd watches 2 targets: [ "%h/.ssh/authorized_keys" "/etc/ssh/authorized_keys.d/%u"];
