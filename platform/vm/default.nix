@@ -14,7 +14,4 @@
   # USB. https://www.reddit.com/r/NixOS/comments/185f0x4/how_to_mount_a_usb_drive
   services.gvfs.enable = false;
   services.udisks2.enable = false;
-
-  # Disable initrd.systemd to avoid hanging by "Applying Kernel Variables"
-  boot.initrd.systemd.enable = false;
 }

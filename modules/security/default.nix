@@ -26,8 +26,8 @@ in
   security.protectKernelImage = lib.mkDefault true;
   security.allowSimultaneousMultithreading = lib.mkDefault false;
   security.forcePageTableIsolation = lib.mkDefault true;
-  # This is required by podman to run containers in rootless mode.
-  security.unprivilegedUsernsClone = lib.mkDefault config.virtualisation.containers.enable;
+  # Required by podman to run containers in rootless mode.
+  security.allowUserNamespaces = lib.mkDefault true;
   security.virtualisation.flushL1DataCache = lib.mkDefault "always";
   security.apparmor.enable = lib.mkDefault true;
   security.apparmor.killUnconfinedConfinables = lib.mkDefault true;

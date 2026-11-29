@@ -81,11 +81,7 @@ in
     services.dbus.implementation = "broker";
 
     # journal
-    services.journald = {
-      extraConfig = ''
-        SystemMaxUse=200M
-      '';
-    };
+    services.journald.settings.Journal.SystemMaxUse = "200M";
 
     # Disable tty to prohibit console login.
     systemd.services =
