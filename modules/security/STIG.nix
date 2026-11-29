@@ -200,7 +200,7 @@ in
     '';
 
     # V-268107
-    services.journald.audit = useAudit;
+    services.journald.settings.Journal.Audit = useAudit;
     # V-2681{08,09}: (transfer audit log) does not define here. Here is for mother system only.
     # V-26811{1,2,3,4}: (audit directory owner/permission): skip. default path /var/log/audit, and default owner is root
 
