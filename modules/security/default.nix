@@ -113,11 +113,12 @@ in
 
     # Module signing
     # https://wiki.archlinux.org/title/Security
-    "module.sig_enforce=1"
+    # "module.sig_enforce=1" # sig_enforce=1 is not supported: https://github.com/NixOS/nixpkgs/issues/578910
+
 
     # "l1tf=full,force" # For container host
     "oops=panic"
-    "lockdown=confidentiality"
+    # "lockdown=confidentiality" # lockdown is not supported: https://github.com/NixOS/nixpkgs/issues/578910
 
     # kCFI (Kernel Control Flow Integrity)
     # Source: https://docs.kernel.org/next/x86/shstk.html
