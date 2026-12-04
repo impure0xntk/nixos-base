@@ -111,6 +111,7 @@ in
   imports = [
     ./local.nix
     ./compression.nix
+    ./content-moderation.nix
   ];
 
   config = lib.mkIf cfg.enable {

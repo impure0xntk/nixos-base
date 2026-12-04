@@ -3,6 +3,7 @@ let
   mkTest = drvPath: import drvPath args;
 in {
   core-default = mkTest ./core/default.nix;
+  ai-content-moderation = mkTest ./ai/content-moderation.nix;
   cloud-oci-agent = mkTest ./cloud/oci.nix;
   knowledgebase-notediscovery = mkTest ./knowledgebase/default.nix;
   # core-minimal = mkTest ./core/minimal.nix;
