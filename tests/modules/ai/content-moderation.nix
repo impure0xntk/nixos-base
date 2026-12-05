@@ -46,10 +46,10 @@ let
   # Non-default so the assertions cannot pass on the module's own defaults.
   auditLogPath = "/var/lib/litellm/moderation-audit.jsonl";
   auditLogDir = dirOf auditLogPath;
-  gitleaksBin = lib.getExe pkgs.unstable.gitleaks;
+  betterleaksBin = lib.getExe pkgs.unstable.betterleaks;
   # Only the title and a rule id are asserted, so the rendered TOML gets checked
-  # by gitleaks itself instead of by grepping a store path nothing else reaches.
-  gitleaksConfig = {
+  # by betterleaks itself instead of by grepping a store path nothing else reaches.
+  betterleaksConfig = {
     title = "litellm-secret-mask-custom";
     allowlist.regexes = [ ''^\$\{[A-Z_]+\}$'' ];
     rules = [
@@ -98,9 +98,9 @@ pkgsWithGuardrail.testers.runNixOSTest {
       };
     };
 
-  # gitleaksConfig left null: the package's bundled config must win, so no
-  # gitleaks_config key may reach the render at all.
-  nodes.gitleaksDefault =
+  # betterleaksConfig left null: the package's bundled config must win, so no
+  # betterleaks_config key may reach the render at all.
+  nodes.betterleaksDefault =
     { ... }:
     {
       imports = [ self.nixosModules.${system}.mySystemModules ];
@@ -117,9 +117,9 @@ pkgsWithGuardrail.testers.runNixOSTest {
       };
     };
 
-  # Custom gitleaksConfig on a separate node: the default has to be observed
-  # too, and gitleaksConfig is fixed at eval time.
-  nodes.gitleaksCustom =
+  # Custom betterleaksConfig on a separate node: the default has to be observed
+  # too, and betterleaksConfig is fixed at eval time.
+  nodes.betterleaksCustom =
     { ... }:
     {
       imports = [ self.nixosModules.${system}.mySystemModules ];
@@ -130,7 +130,7 @@ pkgsWithGuardrail.testers.runNixOSTest {
           enable = true;
           contentModeration = {
             enable = true;
-            inherit auditLogPath gitleaksConfig;
+            inherit auditLogPath betterleaksConfig;
           };
         };
       };
@@ -185,7 +185,7 @@ pkgsWithGuardrail.testers.runNixOSTest {
     machine.succeed(
         "config=$(systemctl show litellm -p ExecStart | grep -o '/nix/store/[^ ]*config.yaml' | head -1) "
         "&& grep -qF 'audit_log_path: ${auditLogPath}' \"$config\" "
-        "&& grep -qF 'gitleaks_binary: ${gitleaksBin}' \"$config\""
+        "&& grep -qF 'betterleaks_binary: ${betterleaksBin}' \"$config\""
     )
 
     # LiteLLM imports custom guardrails, so the interpreter that runs the service
@@ -221,38 +221,42 @@ pkgsWithGuardrail.testers.runNixOSTest {
         "systemctl show litellm -p Environment | grep -qF 'PYTHONPATH='"
     )
 
-    gitleaksDefault.start()
-    gitleaksDefault.succeed(
+    betterleaksDefault.start()
+    betterleaksDefault.succeed(
         "systemctl list-unit-files litellm.service | grep -q litellm.service"
     )
-    gitleaksDefault.succeed(
+    betterleaksDefault.succeed(
         "config=$(systemctl show litellm -p ExecStart "
         "| grep -o '/nix/store/[^ ]*config.yaml' | head -1) "
         "&& test -n \"$config\" " +
-        "&& grep -q 'gitleaks_binary: ${gitleaksBin}' \"$config\" " +
-        "&& ! grep -q 'gitleaks_config' \"$config\""
+        "&& grep -q 'betterleaks_binary: ${betterleaksBin}' \"$config\" " +
+        "&& ! grep -q 'betterleaks_config' \"$config\""
     )
 
-    gitleaksCustom.start()
-    gitleaksCustom.succeed(
+    betterleaksCustom.start()
+    betterleaksCustom.succeed(
         "systemctl list-unit-files litellm.service | grep -q litellm.service"
     )
-    gitleaksCustom.succeed(
+    betterleaksCustom.succeed(
         "config=$(systemctl show litellm -p ExecStart "
         "| grep -o '/nix/store/[^ ]*config.yaml' | head -1) "
         "&& test -n \"$config\" " +
-        "&& cfg=$(grep 'gitleaks_config:' \"$config\" | sed 's/.*gitleaks_config: //') " +
+        "&& cfg=$(grep 'betterleaks_config:' \"$config\" | sed 's/.*betterleaks_config: //') " +
         "&& test -n \"$cfg\" " +
         "&& grep -q 'title = \"litellm-secret-mask-custom\"' \"$cfg\" " +
         "&& grep -q 'id = \"internal-token\"' \"$cfg\""
     )
-    # gitleaks parses the file, so this catches a render that only looks right:
-    # broken TOML or an unparseable rule fails here, not on the first request.
-    gitleaksCustom.succeed(
+    # betterleaks parses the file, so this catches a render that only looks
+    # right: broken TOML or an unparseable rule fails here, not on the first
+    # request. It scans stdin the way the guardrail invokes it.
+    betterleaksCustom.succeed(
         "config=$(systemctl show litellm -p ExecStart "
         "| grep -o '/nix/store/[^ ]*config.yaml' | head -1) "
-        "&& cfg=$(grep 'gitleaks_config:' \"$config\" | sed 's/.*gitleaks_config: //') " +
-        "&& ${gitleaksBin} detect --no-git --source /var/lib/litellm --config \"$cfg\""
+        "&& cfg=$(grep 'betterleaks_config:' \"$config\" | sed 's/.*betterleaks_config: //') " +
+        "&& echo 'internal-abcdefghijklmnopqrstuvwxyz' " +
+        "| ${betterleaksBin} stdin --config \"$cfg\" " +
+        "--report-format json --report-path - --no-banner --exit-code 0 " +
+        "| grep -q 'internal-token'"
     )
   '';
 }

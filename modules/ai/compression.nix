@@ -99,7 +99,7 @@ in
 
   config = lib.mkIf cfg.compression.enable {
     # https://docs.litellm.ai/docs/proxy/headroom
-    my.system.ai.proxy.settings.guardrails = [
+    my.system.ai.proxy.guardrails = [
       {
         # 1st, lean-ctx
         # https://leanctx.com/docs/concepts/proxy/

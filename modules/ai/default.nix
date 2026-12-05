@@ -38,7 +38,8 @@ let
       jitter = true;
     }
     // lib.optionalAttrs (model_group_alias != { }) { inherit model_group_alias; }
-    // lib.optionalAttrs (fallbacks != [ ]) { inherit fallbacks; };
+    // lib.optionalAttrs (fallbacks != [ ]) { inherit fallbacks; }
+    // lib.optionalAttrs (cfg.proxy.guardrails != [ ]) { guardrails = cfg.proxy.guardrails; };
   };
   settingsAll = lib.recursiveUpdate settingsDefault cfg.proxy.settings;
 in
@@ -57,7 +58,15 @@ in
         default = 1173;
         description = "Port for the LiteLLM API server.";
       };
-      settings = lib.mkOption {
+      # Submodules each contribute their own guardrail entry, so this is a list
+  # option rather than a key inside `settings`: as an attrs key the two
+  # definitions overwrite each other and only the last one survives.
+  guardrails = lib.mkOption {
+    type = lib.types.listOf lib.types.attrs;
+    default = [ ];
+    description = "LiteLLM guardrail entries contributed by the ai submodules.";
+  };
+  settings = lib.mkOption {
         type = lib.types.attrs;
         default = { };
         description = "LiteLLM settings. This outputs to yaml.";
