@@ -11,6 +11,7 @@ in
   imports = [
     ./STIG.nix
     ./clamav
+    ./crypto.nix
   ];
   assertions = [
     {

@@ -110,6 +110,7 @@ Tests will be rolled out in order of module criticality:
 - `modules/virtualisation/incus/default.nix`: Incus service and instance management
 
 ### Phase 3: Security Modules
+- `modules/security/crypto.nix`: Done, see `tests/modules/security/crypto.nix`
 - `modules/security/default.nix`: Base security hardening checks
 - `modules/security/STIG.nix`: STIG compliance configuration validation
 - `modules/security/lynis-recommendations.nix`: Lynis hardening rule verification

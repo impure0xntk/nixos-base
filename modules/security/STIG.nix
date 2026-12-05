@@ -72,8 +72,10 @@ in
     # V-268088
     services.openssh.settings.LogLevel = "VERBOSE";
 
-    # V-268089
-    services.openssh.settings.Ciphers = [
+    # V-268089 superseded by my.system.security.crypto, which pins AEAD-only
+    # ciphers (chacha20-poly1305, aes*-gcm) with a higher priority. The STIG
+    # list predates them.
+    services.openssh.settings.Ciphers = lib.mkDefault [
       "aes256-ctr"
       "aes192-ctr"
       "aes128-ctr"
@@ -343,7 +345,7 @@ in
     # V-268156: (wheel needs password) skip
 
     # V-268157
-    services.openssh.settings.Macs = [
+    services.openssh.settings.Macs = lib.mkDefault [
       "hmac-sha2-512"
       "hmac-sha2-256"
     ];
