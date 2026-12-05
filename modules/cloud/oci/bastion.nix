@@ -7,9 +7,14 @@
 # and is inert unless my.system.cloud.oci.bastion.enable is true.
 #
 # The OCI-side half (enabling the Bastion plugin on the instance) is a control
-# plane action this module cannot perform; see docs/oci-bastion-nixos.md.
+# plane action this module cannot perform; see ../../../docs/oci-bastion-nixos.md.
 
-{ config, pkgs, lib, ... }:
+{
+  config,
+  pkgs,
+  lib,
+  ...
+}:
 
 let
   cfg = config.my.system.cloud.oci;
@@ -23,7 +28,9 @@ let
   # itself; without it, session-key injection fails on a fresh user. Only the
   # directory: the file may be a symlink managed elsewhere (home-manager).
   # Users without a real home (/var/empty) cannot receive session keys anyway.
-  injectableTargets = builtins.filter (u: config.users.users.${u}.home != "/var/empty") declaredTargets;
+  injectableTargets = builtins.filter (
+    u: config.users.users.${u}.home != "/var/empty"
+  ) declaredTargets;
 
   oracleCloudAgentOsRelease = pkgs.writeText "oracle-cloud-agent-os-release" ''
     NAME="Oracle Linux Server"
@@ -56,13 +63,13 @@ in
     '';
     ports = lib.mkOption {
       type = lib.types.listOf lib.types.int;
-      default = [];
+      default = [ ];
       example = [ 22 ];
       description = "Port for bastion SSH access.";
     };
     targetUsers = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [];
+      default = [ ];
       example = [ "alice" ];
       description = ''
         Linux users OCI Bastion sessions may log in as. Each must exist in
@@ -73,8 +80,10 @@ in
     };
     authorizedKeys = lib.mkOption {
       type = lib.types.attrsOf (lib.types.listOf lib.types.str);
-      default = {};
-      example = { alice = [ "ssh-ed25519 AAAAC3... bastion-client" ]; };
+      default = { };
+      example = {
+        alice = [ "ssh-ed25519 AAAAC3... bastion-client" ];
+      };
       description = ''
         Durable bastion client public keys, keyed by target user. They land in
         /etc/ssh/authorized_keys.d/<user> and survive nixos-rebuild, unlike
@@ -151,11 +160,15 @@ in
     # The plugin appends to ~/.ssh/authorized_keys and does not create ~/.ssh
     # itself; without it, session-key injection fails on a fresh user. Only the
     # directory: the file may be a symlink managed elsewhere (home-manager).
-    systemd.tmpfiles.rules = map (u: let uu = config.users.users.${u}; in
+    systemd.tmpfiles.rules = map (
+      u:
+      let
+        uu = config.users.users.${u};
+      in
       "d ${uu.home}/.ssh 0700 ${u} ${uu.group} - -"
     ) injectableTargets;
 
-      # Bastion SSHD validation workaround
+    # Bastion SSHD validation workaround
     systemd.services.oracle-cloud-agent.serviceConfig.BindReadOnlyPaths = [
       "${oracleCloudAgentOsRelease}:/etc/os-release"
     ];

@@ -45,24 +45,24 @@ package nor a NixOS module. That is why `modules/cloud/` adds the agent to NixOS
 > (see `oci-bastion-setup.sh` in `t_f7964db3`). The agent in this module is needed
 > only if you want managed SSH (automatic session key injection).
 
-## 2. Additional module for nixos-base (`modules/cloud/`)
+## 2. Additional module for nixos-base (`modules/cloud/oci/`)
 
 This is a new `cloud` category, picked up automatically by
 `nixosModules.mySystemModules`. Setting `my.system.cloud.oci.enable` to `true`
 enables the following.
 
-- `modules/cloud/oracle-cloud-agent.nix`: a package that unpacks Oracle's official
+- `modules/cloud/oci/oracle-cloud-agent.nix`: a package that unpacks Oracle's official
   `oracle-cloud-agent` snap (UPL-1.0, statically linked Go binary, x86_64 + aarch64)
   from its squashfs, producing a derivation that runs without snapd. The snap ID,
   revision, and checksum are the same artifacts used by void-oci's packaging
   (https://github.com/brdelphus/void-oci); they were downloaded directly and their
   `sha256sum` verified against upstream for both architectures.
-- `modules/cloud/default.nix`: agent-only wiring — runs the service and
+- `modules/cloud/oci/default.nix`: agent-only wiring — runs the service and
   generates `/etc/oracle-cloud-agent/agent.yml` (plugin execution paths point to a
   writable mirror at `/var/lib/oracle-cloud-agent/plugins`, because the Nix store is
   read-only while the agent itself grants file capabilities to the plugin binaries),
   and mirrors plugin configs from the package into `/etc/oracle-cloud-agent/plugins/<p>/config.yml`.
-- `modules/cloud/bastion.nix`: everything Bastion-specific, inert unless
+- `modules/cloud/oci/bastion.nix`: everything Bastion-specific, inert unless
   `my.system.cloud.oci.bastion.enable` is true. It implies the agent, adds the
   `bastions` plugin to `my.system.cloud.oci.plugins`, hardens sshd for bastion use
   (public-key auth only, password auth off, `authorizedKeysInHomedir = true` so
@@ -282,6 +282,27 @@ Once the Bastion plugin is `Running`, confirm that
 and that `/var/log/oracle-cloud-agent/plugins/bastions/` has been created.
 
 ## 5. Connecting
+
+### Client side (this user's SSH client)
+
+Managed and port-forwarding sessions both end at
+`host.bastion.<region>.oci.oraclecloud.com`, which still uses ssh-rsa. OpenSSH
+8.8+ dropped ssh-rsa from its default host key and pubkey algorithms, so a
+modern client fails with `no mutual signature algorithm` unless it is relaxed
+for that host:
+
+```nix
+# home-manager-base: modules/cloud/oci/
+my.home.cloud.oci.enable = true;
+```
+
+That adds a `programs.ssh.matchBlocks` entry for the Bastion host (and any host
+glob you add via `my.home.cloud.oci.bastion.hosts`) carrying
+`HostKeyAlgorithms = "+ssh-rsa"`, `PubkeyAcceptedAlgorithms = "+ssh-rsa"` and
+`KexAlgorithms = "+curve25519-sha256,ecdh-sha2-nistp256"`. The leading `+`
+appends to the client-wide policy rather than replacing it, so every other host
+keeps the modern AEAD/PQC-first defaults. Customise the block through
+`my.home.cloud.oci.bastion.extraOptions` if a different set is needed.
 
 ### Managed SSH (agent required)
 

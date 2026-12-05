@@ -23,22 +23,28 @@
 # Note: the agent applies file capabilities (CAP_DAC_OVERRIDE) to the
 # bastions plugin itself at startup. That needs a writable path, which the
 # Nix store is not, so the NixOS module mirrors plugins into /var/lib first
-# (see modules/cloud/default.nix).
+# (see ./default.nix).
 
-{ lib, stdenv, fetchurl, squashfsTools }:
+{
+  lib,
+  stdenv,
+  fetchurl,
+  squashfsTools,
+}:
 
 let
-  snap = ({
-    x86_64-linux = {
-      rev = "119";
-      sha256 = "d08d39a2c38cb16108cc143a3f2e99761ff783d303a34e01aa2ba3a38f39a71d";
-    };
-    aarch64-linux = {
-      rev = "120";
-      sha256 = "33ffa309feac27889d44878b7d2d9fd83ec22de20d779864996be478bab0036c";
-    };
-  }).${stdenv.hostPlatform.system} or
-    (throw "oracle-cloud-agent: unsupported system ${stdenv.hostPlatform.system}");
+  snap =
+    ({
+      x86_64-linux = {
+        rev = "119";
+        sha256 = "d08d39a2c38cb16108cc143a3f2e99761ff783d303a34e01aa2ba3a38f39a71d";
+      };
+      aarch64-linux = {
+        rev = "120";
+        sha256 = "33ffa309feac27889d44878b7d2d9fd83ec22de20d779864996be478bab0036c";
+      };
+    }).${stdenv.hostPlatform.system}
+      or (throw "oracle-cloud-agent: unsupported system ${stdenv.hostPlatform.system}");
 
   snapId = "ltx4XjES2e2ujitNIuO5GxPYDM6lp6ry";
 
@@ -77,46 +83,46 @@ stdenv.mkDerivation {
   '';
 
   installPhase = ''
-    runHook preInstall
-    mkdir -p \
-      $out/lib/oracle-cloud-agent/plugins \
-      $out/share/oracle-cloud-agent/plugins \
-      $out/bin
+        runHook preInstall
+        mkdir -p \
+          $out/lib/oracle-cloud-agent/plugins \
+          $out/share/oracle-cloud-agent/plugins \
+          $out/bin
 
-    install -Dm755 snap/agent $out/lib/oracle-cloud-agent/agent
+        install -Dm755 snap/agent $out/lib/oracle-cloud-agent/agent
 
-    # Normalise plugin binaries to plugins/<name>/<name>, because agent.yml
-    # (and Oracle Linux's RPM) expect that layout. plugins/bastions is
-    # shipped as a file directly under plugins/ in the snap.
-    for p in ${lib.escapeShellArgs knownPlugins}; do
-      if [ -f "snap/plugins/$p" ]; then
-        install -Dm755 "snap/plugins/$p" "$out/lib/oracle-cloud-agent/plugins/$p/$p"
-      elif [ -x "snap/plugins/$p/$p" ]; then
-        install -Dm755 "snap/plugins/$p/$p" "$out/lib/oracle-cloud-agent/plugins/$p/$p"
-      fi
-    done
+        # Normalise plugin binaries to plugins/<name>/<name>, because agent.yml
+        # (and Oracle Linux's RPM) expect that layout. plugins/bastions is
+        # shipped as a file directly under plugins/ in the snap.
+        for p in ${lib.escapeShellArgs knownPlugins}; do
+          if [ -f "snap/plugins/$p" ]; then
+            install -Dm755 "snap/plugins/$p" "$out/lib/oracle-cloud-agent/plugins/$p/$p"
+          elif [ -x "snap/plugins/$p/$p" ]; then
+            install -Dm755 "snap/plugins/$p/$p" "$out/lib/oracle-cloud-agent/plugins/$p/$p"
+          fi
+        done
 
-    # Plugin configs live under <plugin>/config/config.yml, or in a sibling
-    # <plugin>-config/config.yml directory (bastions).
-    for p in ${lib.escapeShellArgs knownPlugins}; do
-      for c in "snap/plugins/$p/config/config.yml" "snap/plugins/$p-config/config.yml"; do
-        if [ -f "$c" ]; then
-          install -Dm444 "$c" "$out/share/oracle-cloud-agent/plugins/$p/config.yml"
-        fi
-      done
-      # Always leave a stub so the module can point environment.etc at a
-      # path that exists even when the snap ships no config for a plugin.
-      [ -f "$out/share/oracle-cloud-agent/plugins/$p/config.yml" ] \
-        || echo '{}' > "$out/share/oracle-cloud-agent/plugins/$p/config.yml"
-    done
+        # Plugin configs live under <plugin>/config/config.yml, or in a sibling
+        # <plugin>-config/config.yml directory (bastions).
+        for p in ${lib.escapeShellArgs knownPlugins}; do
+          for c in "snap/plugins/$p/config/config.yml" "snap/plugins/$p-config/config.yml"; do
+            if [ -f "$c" ]; then
+              install -Dm444 "$c" "$out/share/oracle-cloud-agent/plugins/$p/config.yml"
+            fi
+          done
+          # Always leave a stub so the module can point environment.etc at a
+          # path that exists even when the snap ships no config for a plugin.
+          [ -f "$out/share/oracle-cloud-agent/plugins/$p/config.yml" ] \
+            || echo '{}' > "$out/share/oracle-cloud-agent/plugins/$p/config.yml"
+        done
 
-    cat > $out/bin/oracle-cloud-agent <<EOF
-#!${stdenv.shell}
-exec "$out/lib/oracle-cloud-agent/agent" "\$@"
-EOF
-    chmod +x $out/bin/oracle-cloud-agent
+        cat > $out/bin/oracle-cloud-agent <<EOF
+    #!${stdenv.shell}
+    exec "$out/lib/oracle-cloud-agent/agent" "\$@"
+    EOF
+        chmod +x $out/bin/oracle-cloud-agent
 
-    runHook postInstall
+        runHook postInstall
   '';
 
   meta = with lib; {
