@@ -120,6 +120,25 @@ in
         PasswordAuthentication = lib.mkDefault false;
         KbdInteractiveAuthentication = lib.mkDefault false;
         PubkeyAuthentication = lib.mkDefault true;
+
+        # Must use old crypto algorithms for Managed SSH.
+        # https://medium.com/@liana.lixandru/using-oracle-cloud-infrastructure-bastion-with-openssh-8-8-or-greater-45cdb33ad61a
+        #
+        # These algorithms have a lower priority than standard ones.
+        KexAlgorithms = lib.mkOrder 2000 [
+          "curve25519-sha256"
+          "curve25519-sha256@libssh.org"
+          "ecdh-sha2-nistp256"
+        ];
+        Ciphers = lib.mkOrder 2000 [
+          "aes256-ctr"
+          "aes192-ctr"
+          "aes128-ctr"
+        ];
+        Macs = lib.mkOrder 2000 [
+          "hmac-sha2-512"
+          "hmac-sha2-256"
+        ];
       };
     };
 
