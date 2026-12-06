@@ -59,7 +59,7 @@ in
     };
     auditLogPath = lib.mkOption {
       type = lib.types.str;
-      default = "/var/lib/litellm/content-moderation.jsonl";
+      default = "/var/log/litellm/content-moderation.jsonl";
       description = ''
         Path of the guardrail audit log. It records rule ids only, never the
         secret material itself, so the file is safe to keep next to the service.
