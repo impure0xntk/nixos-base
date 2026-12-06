@@ -49,6 +49,10 @@ in
       defaultEditor = true;
     };
 
+    # FUSE mounts (e.g. mcpfs) need the setuid fusermount3 wrapper and /etc/fuse.conf;
+    # /dev/fuse itself is provided by the kernel and created by udev.
+    programs.fuse.enable = true;
+
     # The master data of shellAliases is bash's one.
     programs.fish.shellAliases = config.programs.bash.shellAliases;
 
