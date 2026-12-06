@@ -179,6 +179,9 @@ pkgsWithGuardrail.testers.runNixOSTest {
         "config=$(systemctl show litellm -p ExecStart | grep -o '/nix/store/[^ ]*config.yaml' | head -1) "
         "&& grep -q 'default_on: true' \"$config\" "
         "&& grep -q 'on_detection: mask' \"$config\" "
+        # irreversible flattens a lone finding to the literal "REDACTED", so the
+        # module has to pin reversible to keep substring masking.
+        "&& grep -q 'token_mode: reversible' \"$config\" "
         "&& grep -q 'scan_scope: both' \"$config\""
     )
     # The configured path, not the module default, has to reach the guardrail.

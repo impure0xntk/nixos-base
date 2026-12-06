@@ -17,10 +17,30 @@ let
 
   auditLogDir = dirOf cfgCm.auditLogPath;
 
-  # null keeps the config bundled with the guardrail package. A generated store
-  # path is fine under ProtectSystem=strict, so this needs no write exemption.
+  # Bundled betterleaks ruleset, published by the package at a stable location:
+  # used to extend custom configs so built-in rules (API keys, JWT, ...) stay
+  # active when only custom rules are given.
+  bundledConfigPath = "${guardrail}/share/litellm-guardrail-secret-mask/betterleaks.toml";
+
+  # If a custom betterleaksConfig is provided, automatically wrap it with
+  # `[extend] path` pointing to the bundled config unless an explicit extend
+  # is already declared, ensuring built-in rules (API keys, etc.) stay active.
+  effectiveBetterleaksConfig =
+    if cfgCm.betterleaksConfig == null then
+      null
+    else if cfgCm.betterleaksConfig ? extend then
+      cfgCm.betterleaksConfig
+    else
+      {
+        title = "litellm-secret-mask-extended";
+        extend = {
+          path = bundledConfigPath;
+        } // cfgCm.betterleaksConfig.extend or {};
+      }
+      // removeAttrs cfgCm.betterleaksConfig [ "extend" ];
+
   betterleaksConfigPath =
-    if cfgCm.betterleaksConfig == null then null else lib.my.toToml cfgCm.betterleaksConfig;
+    if effectiveBetterleaksConfig == null then null else lib.my.toToml effectiveBetterleaksConfig;
 
   # LiteLLM resolves custom guardrails by importing them, so the package must sit
   # in the interpreter that runs litellm; PATH alone is not enough.
@@ -43,6 +63,18 @@ in
       description = ''
         Path of the guardrail audit log. It records rule ids only, never the
         secret material itself, so the file is safe to keep next to the service.
+      '';
+    };
+    tokenMode = lib.mkOption {
+      type = lib.types.enum [ "reversible" "irreversible" ];
+      default = "reversible";
+      defaultText = "reversible";
+      description = ''
+        How detected secrets are replaced. `reversible` keeps the original value
+        and masks by substring, emitting a `<SECRET_N>` placeholder that can be
+        mapped back. `irreversible` passes `--redact` to betterleaks, which
+        flattens `Secret` to the literal `REDACTED`; a lone finding then replaces
+        the whole text instead of only the secret.
       '';
     };
     betterleaksConfig = lib.mkOption {
@@ -105,6 +137,9 @@ in
           # Required; without it the hooks never run.
           default_on = true;
           on_detection = "mask";
+          # reversible keeps the original value and masks by substring, so a
+          # single finding redacts only the secret instead of the whole text.
+          token_mode = cfgCm.tokenMode;
           scan_scope = "both";
           audit_log_path = cfgCm.auditLogPath;
           # Explicit beats relying on PATH: the service sandbox has no betterleaks.
