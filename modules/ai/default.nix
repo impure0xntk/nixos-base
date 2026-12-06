@@ -38,10 +38,16 @@ let
       jitter = true;
     }
     // lib.optionalAttrs (model_group_alias != { }) { inherit model_group_alias; }
-    // lib.optionalAttrs (fallbacks != [ ]) { inherit fallbacks; }
-    // lib.optionalAttrs (cfg.proxy.guardrails != [ ]) { guardrails = cfg.proxy.guardrails; };
+    // lib.optionalAttrs (fallbacks != [ ]) { inherit fallbacks; };
   };
-  settingsAll = lib.recursiveUpdate settingsDefault cfg.proxy.settings;
+
+  # LiteLLM initializes guardrails only from the top-level `guardrails` key;
+  # a `router_settings.guardrails` entry is not a Router argument and is
+  # dropped with a warning, so the guardrail would never register.
+  settingsTop = lib.optionalAttrs (cfg.proxy.guardrails != [ ]) {
+    guardrails = cfg.proxy.guardrails;
+  };
+  settingsAll = lib.recursiveUpdate settingsDefault cfg.proxy.settings // settingsTop;
 in
 {
   options.my.system.ai = {
