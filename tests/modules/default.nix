@@ -40,7 +40,7 @@ in
   core-minimal2 = mkTest ./core-minimal/default.nix;
   security-clamav = mkTest ./security-clamav/default.nix;
   security-default = mkTest ./security-default/default.nix;
-  # ai-compression = mkTest ./ai-compression/default.nix;
+  ai-compression = mkTest ./ai-compression/default.nix;
   # core-minimal = mkTest ./core/minimal.nix;
   # core-memory-management = mkTest ./core/memory-management.nix;
   # core-ntp = mkTest ./core/ntp.nix;

@@ -20,6 +20,10 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    llm-agents = {
+      url = "github:numtide/llm-agents.nix";
+      inputs.nixpkgs.follows = "nixpkgs-unstable";
+    };
     nix-lib = {
       url = "github:impure0xntk/nix-lib";
       inputs = {
@@ -43,6 +47,7 @@
       self,
       nixpkgs,
       flake-utils,
+      llm-agents,
       ...
     }:
     flake-utils.lib.eachSystem
@@ -59,7 +64,9 @@
             config.allowUnfree = true;
             # nix-pkgs exports one overlay function per system, but nixpkgs
             # requires a list of overlays.
-            overlays = [ inputs.nix-pkgs.overlays.${system} ];
+            overlays = [ inputs.nix-pkgs.overlays.${system} ]
+            # Add 3rd-party packages as overlays because no overlays are provided.
+            ++ [ (final: prev: llm-agents.packages.${system}) ];
           };
           lib = inputs.nix-lib.lib.${system};
         in
