@@ -157,3 +157,97 @@ Tests will be rolled out in order of module criticality:
 - Example test implementation: `tests/modules/earlyoom.nix`
 - NixOS test driver documentation: https://nixos.org/manual/nixos/stable/#sec-nixos-test-driver
 - Module configuration reference: Individual module files under `modules/` for testable options
+
+
+## 7. Coverage Map (module -> checks key)
+
+Every `.nix` file under `modules/` and `platform/` is covered by the
+checks key listed here (run with `nix build .#checks.<system>.<key>` from
+`submodules/nixos-base`). Index files (`cloud/default.nix`,
+`desktop/default.nix`, `develop/default.nix`) have no logic of their
+own and are covered through the sub-modules they import.
+
+| Module file | Check key |
+|---|---|
+| `modules/ai/bot/default.nix` | `ai-bot` (imports the module directly with a stubbed hermes-agent input) |
+| `modules/ai/compression.nix` | `ai-compression` |
+| `modules/ai/content-moderation.nix` | `ai-content-moderation` |
+| `modules/ai/default.nix` (+ `ai/local.nix`, `ai/litellm/models.nix`) | `ai-default` |
+| `modules/auth/default.nix` | `auth-authelia` |
+| `modules/bookmark/default.nix` | `bookmark-karakeep` |
+| `modules/certs/default.nix` | `certs-default` |
+| `modules/chat/default.nix` | `chat-tuwunel` |
+| `modules/clipboard/default.nix` | `clipboard-clipcascade` (stubbed `pkgs.my.clipcascade-server`) |
+| `modules/cloud/default.nix` | index only; covered via `cloud-oci-agent` |
+| `modules/cloud/oci/bastion.nix` + `oci/default.nix` + `oci/oracle-cloud-agent.nix` | `cloud-oci-agent` |
+| `modules/core/default.nix` | `core-default` |
+| `modules/core/memory-management.nix` | `core-memory-management2` |
+| `modules/core/minimal.nix` | `core-minimal2` |
+| `modules/core/ntp.nix` | `core-ntp` |
+| `modules/desktop/default.nix` | index only; covered via `desktop-common`/`desktop-autologin`/`desktop-rdp` |
+| `modules/desktop/autologin/default.nix` | `desktop-autologin` |
+| `modules/desktop/common/default.nix` | `desktop-common` |
+| `modules/desktop/rdp/default.nix` | `desktop-rdp` |
+| `modules/develop/default.nix` | index only; covered via `develop-nix`/`develop-common` |
+| `modules/develop/common/default.nix` | `develop-common` |
+| `modules/develop/nix/default.nix` | `develop-nix` |
+| `modules/dns/default.nix` | `dns-blocky` |
+| `modules/environments/default.nix` | `environments-default` |
+| `modules/gpu/default.nix` | `gpu-nvidia` |
+| `modules/home-management/default.nix` | `home-management-homebox` |
+| `modules/knowledgebase/default.nix` | `knowledgebase-notediscovery` |
+| `modules/lint/default.nix` | `lint-languagetool` |
+| `modules/locales/default.nix` | `locales-default` |
+| `modules/management/agent.nix` | `management-agent` |
+| `modules/management/default.nix` | `management-agent` + `management-manager` (options) |
+| `modules/management/manager.nix` | `management-manager` |
+| `modules/mcp/default.nix` | `mcp-preset-servers` |
+| `modules/mcp/hub.nix` | `mcp-hub` |
+| `modules/mcp/nix-sandbox-mcp/flake.nix` | `mcp-nix-sandbox-flake` (evaluation check) |
+| `modules/mcp/preset-servers.nix` | `mcp-preset-servers` |
+| `modules/memo/default.nix` | `memo-memos` |
+| `modules/networks/default.nix` | `networks-default` |
+| `modules/notification/default.nix` | `notification-gotify` |
+| `modules/platform-config/default.nix` | `platform-config-default` |
+| `modules/reverse-proxy/default.nix` | `reverse-proxy-caddy` |
+| `modules/rss-feed/default.nix` | `rss-feed-miniflux` |
+| `modules/secrets-store/default.nix` | `secrets-store-sops` |
+| `modules/security/STIG.nix` | `security-stig` |
+| `modules/security/clamav/default.nix` + `clamav/excludes/vscode.nix` | `security-clamav` (ExcludePath assertions) |
+| `modules/security/crypto.nix` | `security-crypto` |
+| `modules/security/default.nix` | `security-default` |
+| `modules/task-management/default.nix` | `task-management-vikunja` |
+| `modules/users/default.nix` | `users-default` |
+| `modules/virtualisation/default.nix` (+ `docker/`, `incus/`) | `virtualisation-default` |
+| `modules/web-search/default.nix` | `web-search-searxng` |
+| `modules/workflow/default.nix` | `workflow-n8n` |
+| `modules/worklog/default.nix` | `worklog-wakapi` |
+| `platform/native-linux/default.nix` | `platform-native-linux` |
+| `platform/nspawn/default.nix` | `platform-nspawn` (evaluation check; a container boot cannot run in QEMU) |
+| `platform/virtualbox-guest/default.nix` | none - see below |
+| `platform/vm/default.nix` | `platform-vm` |
+| `platform/wsl/default.nix` | `platform-wsl` (evaluation check; NixOS-WSL disables `boot.initrd`, so the QEMU driver cannot direct-boot a wsl node) |
+
+### `platform/virtualbox-guest`: untestable as written
+
+The platform file imports its image profile through
+`<nixpkgs/nixos/modules/virtualisation/virtualbox-image.nix>`. Nix resolves
+angle lookups only under `--impure`, and `nix flake check` evaluates checks
+purely, so every configuration importing this platform fails during module
+evaluation - before any assertion runs. A QEMU VM test is not a way out
+either: the guest additions never bind under KVM. Rewriting the lookup inside
+the test (reading the platform file, substituting the nixpkgs store path,
+importing the rewrite) resolves pure evaluation but still fails, because
+`nixpkgs.lib` then has to be merged with the nix-lib `lib` and the `system`
+key collides with the `system` option.
+
+`tests/modules/platform-virtualbox-guest/default.nix` therefore keeps only a
+comment recording why no test is registered, and the aggregator does not
+reference it. Register a check once the platform file takes the profile
+through `modulesPath` instead of an angle lookup.
+
+Superseded drafts `tests/modules/core/ntp.nix`, `core/minimal.nix` and
+`core/memory-management.nix` stay unregistered in the aggregator; the
+registered equivalents are `core-ntp`, `core-minimal2` and
+`core-memory-management2`.
+

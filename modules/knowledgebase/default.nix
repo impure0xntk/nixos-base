@@ -40,15 +40,13 @@ let
     [ (lib.escapeShellArg "${lib.getBin pkgs.openssh}/bin/ssh") ]
     ++ lib.optionals (vcs.sshKeyFile != null) [
       "-i"
-      lib.escapeShellArg
-      vcs.sshKeyFile
+      (lib.escapeShellArg vcs.sshKeyFile)
       "-o"
       "IdentitiesOnly=yes"
     ]
     ++ lib.optionals (vcs.sshKnownHostsFile != null) [
       "-o"
-      lib.escapeShellArg
-      "UserKnownHostsFile=${vcs.sshKnownHostsFile}"
+      (lib.escapeShellArg "UserKnownHostsFile=${vcs.sshKnownHostsFile}")
       "-o"
       "StrictHostKeyChecking=yes"
     ]

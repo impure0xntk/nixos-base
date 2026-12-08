@@ -8,6 +8,7 @@
 }:
 
 # clamav module wraps services.clamav with a local daemon,
+# and its excludes/vscode.nix paths land in the daemon ExcludePath.
 # updater and periodic scanner. Assert the rendered unit
 # enablement and daemon config instead of a live virus-database
 # download. The second node proves the module stays inert while
@@ -36,6 +37,10 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl is-enabled clamav-daemon.service | grep -q enabled")
     machine.succeed("grep -q 'OnAccessExtraScanning' /etc/clamav/clamd.conf")
     machine.succeed("test -f /etc/clamav/clamd.conf")
+    # excludes/vscode.nix paths reach the daemon exclude list.
+    machine.succeed("grep -q 'ExcludePath' /etc/clamav/clamd.conf")
+    machine.succeed("grep -q 'vscode/extensions' /etc/clamav/clamd.conf")
+    machine.succeed("grep -q 'github.copilot' /etc/clamav/clamd.conf")
 
     clamavOff.start()
     clamavOff.fail("systemctl is-active --quiet clamav-daemon.service")
