@@ -11,7 +11,6 @@ pkgs.testers.runNixOSTest {
     imports = [ self.nixosModules.${system}.mySystemModules ];
 
     my.system.core.mutableSystem = true;
-    my.system.security.crypto.enable = true;
 
     # The crypto module pins the algorithms through services.openssh.settings,
     # which sshd only reads when the daemon is enabled.

@@ -65,9 +65,10 @@ pkgs.testers.runNixOSTest {
     machine.succeed("grep -q '/var/lib/oracle-cloud-agent/plugins/bastions/bastions' /etc/oracle-cloud-agent/agent.yml")
     machine.succeed("grep -q -- '-agent-config' /etc/systemd/system/oracle-cloud-agent.service")
     machine.succeed("grep -q 'oracle-cloud-agent/agent' /etc/systemd/system/oracle-cloud-agent.service")
-    # bastion plugin injects session keys into %h/.ssh/authorized_keys.
+    # Bastion validator expects a single AuthorizedKeysFile target, so the
+    # homedir file is off and only the authorized_keys.d entry remains.
     machine.succeed("sshd -T 2>/dev/null | grep -qi 'authorizedkeysfile'")
-    machine.succeed("sshd -T 2>/dev/null | grep -qi '\\.ssh/authorized_keys'")
+    machine.succeed("sshd -T 2>/dev/null | grep -qi 'authorized_keys\\.d/%u'")
     machine.succeed("test -d /home/alice")
     # tmpfiles creates ~/.ssh so the plugin has somewhere to inject keys.
     machine.succeed("test -d /home/alice/.ssh")

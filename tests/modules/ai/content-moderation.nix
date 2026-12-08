@@ -25,6 +25,9 @@ let
       mkdir -p $out/${pkgs.python3.sitePackages}/litellm_guardrail_secret_mask
       echo '__version__ = "0.0.0"' \
         > $out/${pkgs.python3.sitePackages}/litellm_guardrail_secret_mask/__init__.py
+      mkdir -p $out/share/litellm-guardrail-secret-mask
+      printf 'title = "bundled-stub"\n' \
+        > $out/share/litellm-guardrail-secret-mask/betterleaks.toml
     '').overrideAttrs
       (old: {
         # python3.withPackages filters on this flag, so without it the env silently
