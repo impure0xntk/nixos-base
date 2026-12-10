@@ -49,6 +49,7 @@ in
   lint-languagetool = mkTest ./lint/default.nix;
   mcp-preset-servers = mkTest ./mcp/default.nix;
   mcp-hub = mkTest ./mcp-hub/default.nix;
+  mcp-tunnel-client = mkTest ./mcp-tunnel/default.nix;
   mcp-nix-sandbox-flake = mkTest ./mcp-nix-sandbox/default.nix;
   networks-default = mkTest ./networks/default.nix;
   platform-config-default = mkTest ./platform-config/default.nix;

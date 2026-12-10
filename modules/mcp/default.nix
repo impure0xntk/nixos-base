@@ -120,6 +120,7 @@ in
 
   imports = [
     ./hub.nix
+    ./tunnel.nix
   ];
 
   config = lib.mkIf config.my.system.mcp.enable {

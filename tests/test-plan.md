@@ -39,6 +39,7 @@ Total: 39 modules (excluding `modules/ai/litellm/models/` subdirectory):
 25. `modules/mcp/default.nix`
 26. `modules/mcp/hub.nix`
 27. `modules/mcp/preset-servers.nix`
+28. `modules/mcp/tunnel.nix`
 28. `modules/memo/default.nix`
 29. `modules/platform-config/default.nix`
 30. `modules/reverse-proxy/default.nix`
@@ -123,6 +124,7 @@ Tests will be rolled out in order of module criticality:
 - `modules/mcp/default.nix`: MCP server module base functionality
 - `modules/mcp/hub.nix`: MCP hub service verification
 - `modules/mcp/preset-servers.nix`: Preset MCP server deployments
+- `modules/mcp/tunnel.nix`: OpenAI tunnel-client service verification
 
 ### Phase 5: Desktop & Development Modules
 - `modules/desktop/default.nix`: Base desktop environment configuration
@@ -205,6 +207,7 @@ own and are covered through the sub-modules they import.
 | `modules/mcp/hub.nix` | `mcp-hub` |
 | `modules/mcp/nix-sandbox-mcp/flake.nix` | `mcp-nix-sandbox-flake` (evaluation check) |
 | `modules/mcp/preset-servers.nix` | `mcp-preset-servers` |
+| `modules/mcp/tunnel.nix` | `mcp-tunnel-client` |
 | `modules/memo/default.nix` | `memo-memos` |
 | `modules/networks/default.nix` | `networks-default` |
 | `modules/notification/default.nix` | `notification-gotify` |
