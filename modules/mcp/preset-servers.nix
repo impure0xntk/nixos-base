@@ -227,4 +227,16 @@ in
       EDGAR_IDENTITY = "Your Name your@example.com";
     };
   };
+  google-trends = {
+    # In-tree RSS-backed server (no API key, stdio only).
+    command = lib.getExe pkgs.my.mcp-server-google-trends;
+    args = [ ];
+    env = {
+      MCP_TRANSPORT = "stdio";
+    };
+  };
+  yahoo-realtime-search = {
+    command = lib.getExe pkgs.my.mcp-server-yahoo-realtime-search;
+    args = [ ];
+  };
 }
