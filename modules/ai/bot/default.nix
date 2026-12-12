@@ -59,6 +59,11 @@ let
 
   # Streamable HTTP only, on /mcp. No auth key: the closed-network reverse
   # proxy is the gate, so supergateway is started without --apiKeyFile.
+  # --stateful keeps one session (one child, one GET stream) instead of
+  # spawning a fresh hermes per POST: stateless restarts the slow child
+  # every request and concurrent clients collide on request IDs. Memory
+  # cost is one child per live session, reaped by the 30 min default
+  # session timeout.
   # mcp-serve runs as the gateway user itself, not a side user sharing the
   # gateway group: HERMES_HOME is 2770 user:group, and a second user only
   # gets in through the group door (Group=/SupplementaryGroups=), which
@@ -73,6 +78,7 @@ let
   supergatewayArgs = [
     "--stdio"
     "${hermesExe} mcp-serve"
+    "--stateful"
     "--outputTransport"
     "streamableHttp"
     "--port"

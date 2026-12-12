@@ -124,9 +124,19 @@ let
         if not _touched[0]:
             _touched[0] = True
             _startup_touches()
+            # Mirror the real slow startup (~4s before the first answer)
+            # so delivery timing matches oci-arm: the gateway must hold
+            # the pending request stream until this answer arrives.
+            import time as _time
+            _time.sleep(4)
         method = req.get("method"); rid = req.get("id")
+        # Echo the negotiated protocol version back like the real server:
+        # clients pin their expectations (and any GET-stream resumption
+        # behaviour) to it, so a fixed old version would test a path the
+        # real clients never take.
+        _proto = (req.get("params") or {}).get("protocolVersion") or "2024-11-05"
         if method == "initialize":
-            send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "hermes-stub", "version": "1.0"}}})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": _proto, "capabilities": {"tools": {}}, "serverInfo": {"name": "hermes-stub", "version": "1.0"}}})
         elif method == "notifications/initialized":
             continue
         elif method == "tools/list":
@@ -171,6 +181,7 @@ let
         except Exception:
             return default
     stdio_cmd = opt("--stdio", "true").strip(chr(39))
+    stateful = "--stateful" in args
     transport = opt("--outputTransport", "streamableHttp")
     port = int(opt("--port", "16617"))
     host = opt("--host", "localhost")
@@ -180,6 +191,11 @@ let
     # stderr inherits the service log (systemd journal), so the child
     # startup report and tracebacks stay visible alongside the
     # forwarder own messages instead of being discarded.
+    print("stub supergateway: stateful=%s" % stateful, file=sys.stderr, flush=True)
+    # In stub mode a single long-lived child serves every POST like the
+    # real --stateful path. Without it the test would pass even if the
+    # module dropped --stateful, because the old stateless forwarder
+    # never respawned the child either.
     child = subprocess.Popen(stdio_cmd, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, text=True, bufsize=1)
     lock = threading.Lock()
     class Handler(BaseHTTPRequestHandler):
@@ -213,7 +229,18 @@ let
         def do_GET(self):
             if self.path != path:
                 self.send_response(404); self.end_headers(); return
-            self.send_response(405); self.end_headers()
+            # Stateful exposes a standalone SSE stream on GET; stateless
+            # answers 405. The probe asserts 200 + text/event-stream, so
+            # dropping --stateful from the module fails the test here.
+            if not stateful:
+                self.send_response(405); self.end_headers(); return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                self.wfile.write(b": keepalive\n\n"); self.wfile.flush()
+            except Exception:
+                pass
     server = ThreadingHTTPServer((host, port), Handler)
     print("stub listening on " + host + ":" + str(port) + path, file=sys.stderr, flush=True)
     try:
@@ -248,6 +275,9 @@ let
         })
         if session[0]:
             req.add_header("Mcp-Session-Id", session[0])
+            # After initialize, real clients pin the negotiated version
+            # on every request; the server may reject ones without it.
+            req.add_header("MCP-Protocol-Version", "2025-11-25")
         with urllib.request.urlopen(req, timeout=30) as resp:
             sid = resp.headers.get("Mcp-Session-Id")
             if sid:
@@ -279,14 +309,41 @@ let
                 raise AssertionError("MCP error for id=%s: %s" % (mid, r.get("error")))
         raise AssertionError("no result for id=%s in %s" % (mid, responses))
 
-    init = result_of(call(1, "initialize", {
+    # id 0 like the real fallback-test client, whose requests race the
+    # GET stream: the answer must arrive on the POST stream, not later.
+    init = result_of(call(0, "initialize", {
         "protocolVersion": "2025-11-25",
         "capabilities": {},
-        "clientInfo": {"name": "mcp-probe", "version": "1.0"},
-    }), 1)
+        "clientInfo": {"name": "mcp-remote-fallback-test", "version": "0.0.0"},
+    }), 0)
     assert init.get("serverInfo", {}).get("name") == "hermes-stub", init
     assert init.get("protocolVersion"), init
+    assert init.get("protocolVersion") == "2025-11-25", init
     notify("notifications/initialized")
+
+    # Open the standalone GET stream like the real client does right
+    # after initialized: it must be accepted (not 405) and must not
+    # disturb the POSTs racing it. Read briefly, then close.
+    import threading, urllib.request as _u
+    _get_result = {}
+    def _open_get():
+        try:
+            _h = {"Accept": "text/event-stream"}
+            if session[0]:
+                _h["Mcp-Session-Id"] = session[0]
+                _h["MCP-Protocol-Version"] = "2025-11-25"
+            _req = _u.Request(url, headers=_h, method="GET")
+            with _u.urlopen(_req, timeout=10) as _resp:
+                _get_result["status"] = _resp.status
+                _get_result["ctype"] = _resp.headers.get("Content-Type")
+                _resp.read(0)
+        except Exception as _e:
+            _get_result["error"] = repr(_e)
+    _t = threading.Thread(target=_open_get, daemon=True)
+    _t.start()
+    _t.join(8)
+    assert _get_result.get("status") == 200, _get_result
+    assert "text/event-stream" in str(_get_result.get("ctype", "")), _get_result
 
     listed = result_of(call(2, "tools/list"), 2)
     names = sorted(t["name"] for t in listed.get("tools", []))
@@ -389,6 +446,10 @@ pkgsWithSupergateway.testers.runNixOSTest {
     machine.succeed("systemctl show hermes-mcp -p Environment | grep -q 'HERMES_HOME=/var/lib/hermes/.hermes'")
     # supergateway args live in the launcher script, not the unit file.
     machine.succeed("grep -rq -- '--outputTransport streamableHttp' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
+    # --stateful keeps one session/child/GET stream instead of a fresh
+    # slow child per POST (see bot module). Without it concurrent real
+    # clients collide and slow starts miss the request stream.
+    machine.succeed("grep -rq -- '--stateful' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
     machine.succeed("grep -rq -- '--port 16617' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
     machine.succeed("grep -rqF -- '--host localhost' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
     machine.succeed("grep -rq -- '--streamableHttpPath /mcp' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
