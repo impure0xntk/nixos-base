@@ -16,6 +16,10 @@ let
   hermesStubModule = { config, ... }: {
     options.services.hermes-agent = {
       enable = lib.mkEnableOption "hermes-agent stub";
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.runCommand "hermes-agent-stub" { } "";
+      };
       environment = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = { };
@@ -28,13 +32,38 @@ let
         type = lib.types.attrs;
         default = { };
       };
+      user = lib.mkOption {
+        type = lib.types.str;
+        default = "hermes";
+      };
+      group = lib.mkOption {
+        type = lib.types.str;
+        default = "hermes";
+      };
+      stateDir = lib.mkOption {
+        type = lib.types.str;
+        default = "/var/lib/hermes";
+      };
     };
     config = lib.mkIf config.services.hermes-agent.enable {
+      # Mirror upstream (nixosModules.nix): createUser creates the
+      # service user/group and the stateDir tmpfiles entry, which the
+      # real module also does. Without it the bot module's
+      # tmpfiles rule for stateDir fails with "Unknown user".
+      users.groups.${config.services.hermes-agent.group} = { };
+      users.users.${config.services.hermes-agent.user} = {
+        isSystemUser = true;
+        group = config.services.hermes-agent.group;
+        home = config.services.hermes-agent.stateDir;
+        createHome = true;
+        shell = pkgs.bashInteractive;
+      };
       systemd.services.hermes-agent = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
           ExecStart = "${pkgs.coreutils}/bin/true";
-          Environment = lib.mapAttrsToList (n: v: "${n}=${v}") config.services.hermes-agent.environment;
+          Environment = lib.mapAttrsToList (n: v: "${n}=${v}") config.services.hermes-agent.environment
+            ++ [ "HERMES_PACKAGE_VERSION=${config.services.hermes-agent.package.version}" ];
         }
         // lib.optionalAttrs (config.services.hermes-agent.environmentFiles != [ ]) {
           EnvironmentFile = config.services.hermes-agent.environmentFiles;
@@ -42,16 +71,176 @@ let
       };
     };
   };
-  hermesStubInputs = {
-    hermes-agent.nixosModules.default = hermesStubModule;
+  # Real package exposes callPackage-style `override { version; }` (see
+  # nix/hermes-agent.nix); runCommand only has overrideAttrs, so add one.
+  hermesStubPackageBase = pkgs.runCommand "hermes-agent-stub-0.0.0" { } ''
+    mkdir -p $out/bin
+    cat > $out/bin/hermes <<'EOS'
+    #!/bin/sh
+    exec ${pkgs.python3}/bin/python3 -u -c '
+    import json, sys
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
+    def call_tool(name, args):
+        if name == "echo":
+            text = "echo:" + str(args.get("text", ""))
+        else:
+            text = name + "-result"
+        return {"content": [{"type": "text", "text": text}]}
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        try:
+            req = json.loads(line)
+        except Exception:
+            continue
+        method = req.get("method"); rid = req.get("id")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "hermes-stub", "version": "1.0"}}})
+        elif method == "notifications/initialized":
+            continue
+        elif method == "tools/list":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo", "description": "stub echo tool", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}})
+        elif method == "tools/call":
+            params = req.get("params", {})
+            send({"jsonrpc": "2.0", "id": rid, "result": call_tool(params.get("name", ""), params.get("arguments", {}))})
+        elif rid is not None:
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "method not found"}})
+    '
+    EOS
+    chmod +x $out/bin/hermes
+  '';
+  hermesStubPackage = hermesStubPackageBase.overrideAttrs (old: {
+    version = "0.0.0";
+  }) // {
+    override = args:
+      hermesStubPackageBase.overrideAttrs (old: {
+        version = args.version or "0.0.0";
+      });
   };
+  hermesStubInputs = {
+    hermes-agent = {
+      nixosModules.default = hermesStubModule;
+      ref = "v1.0.2";
+      packages.${system}.default = hermesStubPackage;
+    };
+  };
+  # mcp renders hermes mcp-serve only through the launcher script.
+  # The locked nix-pkgs rev has no supergateway yet (it lives on the
+  # local c5173e7 commit), so stand in a forwarder that parses the
+  # same args and bridges Streamable HTTP to the stdio child, which
+  # lets the test prove MCP round-trip, not just unit rendering.
+  supergatewayStub = pkgs.writeShellScriptBin "supergateway" ''
+    exec ${pkgs.python3}/bin/python3 -u -c '
+    import json, subprocess, sys, threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    args = sys.argv[1:]
+    def opt(name, default=None):
+        try:
+            return args[args.index(name) + 1]
+        except Exception:
+            return default
+    stdio_cmd = opt("--stdio", "true").strip(chr(39))
+    transport = opt("--outputTransport", "streamableHttp")
+    port = int(opt("--port", "16617"))
+    host = opt("--host", "localhost")
+    path = opt("--streamableHttpPath", "/mcp")
+    if transport != "streamableHttp":
+        print("stub: unsupported transport " + str(transport), file=sys.stderr); sys.exit(2)
+    child = subprocess.Popen(stdio_cmd, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    lock = threading.Lock()
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *a):
+            pass
+        def do_POST(self):
+            if self.path != path:
+                self.send_response(404); self.end_headers(); return
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(length).decode() if length else ""
+            try:
+                req = json.loads(body) if body.strip() else {}
+            except Exception:
+                req = {}
+            with lock:
+                child.stdin.write(json.dumps(req) + "\n"); child.stdin.flush()
+                line = child.stdout.readline() if "id" in req else ""
+            if "id" not in req:
+                self.send_response(202); self.end_headers(); return
+            try:
+                payload = json.loads(line) if line.strip() else {}
+            except Exception:
+                payload = {}
+            data = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Mcp-Session-Id", "stub-session")
+            self.end_headers()
+            self.wfile.write(data)
+        def do_GET(self):
+            if self.path != path:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(405); self.end_headers()
+    server = ThreadingHTTPServer((host, port), Handler)
+    print("stub listening on " + host + ":" + str(port) + path, file=sys.stderr, flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        try:
+            child.terminate()
+        except Exception:
+            pass
+    ' "$@"
+  '';
+  # Streamable-HTTP MCP client: initialize, tools/list, tools/call.
+  mcpProbe = pkgs.writeShellScriptBin "mcp-probe" ''
+    exec ${pkgs.python3}/bin/python3 -u -c '
+    import json, sys, urllib.request
+    url = sys.argv[1]
+    session = None
+    def rpc(payload, expect_id=True):
+        global session
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if session:
+            headers["Mcp-Session-Id"] = session
+        req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            sid = resp.headers.get("Mcp-Session-Id")
+            if sid:
+                session = sid
+            body = resp.read().decode()
+        if "data:" in body:
+            body = [ln[5:] for ln in body.splitlines() if ln.startswith("data:")][-1]
+        return json.loads(body) if body.strip() else {}
+    init = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "mcp-probe", "version": "1.0"}}})
+    print("init:", json.dumps(init))
+    rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, expect_id=False)
+    lst = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    print("list:", json.dumps(lst))
+    names = sorted(t["name"] for t in lst["result"]["tools"])
+    print("tools:", ",".join(names))
+    call = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hello"}}})
+    print("call echo:", json.dumps(call))
+    ' "$@"
+  '';
+  pkgsWithSupergateway = pkgs.extend (
+    final: prev: {
+      my = prev.my // {
+        supergateway = supergatewayStub;
+      };
+    }
+  );
 in
-pkgs.testers.runNixOSTest {
+pkgsWithSupergateway.testers.runNixOSTest {
   name = "ai-bot";
 
   node.specialArgs = {
     inherit lib;
     inputs = hermesStubInputs;
+    hermesLockFile = builtins.toFile "hermes-lock.json" (builtins.toJSON {
+      nodes."hermes-agent".original.ref = "v1.0.2";
+    });
   };
 
   nodes.machine = { ... }: {
@@ -62,11 +251,29 @@ pkgs.testers.runNixOSTest {
     # Keep the node switchable. core sets system.activatable from
     # mutableSystem, and the VM panics before any test line without it.
     my.system.core.mutableSystem = true;
+    environment.systemPackages = [ mcpProbe ];
     my.system.ai.bot = {
       enable = true;
       settings.environment = {
         HERMES_ACCEPT_HOOKS = "1";
       };
+      mcp = {
+        enable = true;
+        host = "localhost";
+        port = 16617;
+      };
+    };
+  };
+
+  nodes.mcpOff = { ... }: {
+    imports = [
+      self.nixosModules.${system}.mySystemModules
+      ../../../modules/ai/bot
+    ];
+    my.system.core.mutableSystem = true;
+    my.system.ai.bot = {
+      enable = true;
+      # mcp stays off: hermes-mcp.service must not exist on this node.
     };
   };
 
@@ -84,6 +291,40 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl is-enabled hermes-agent.service | grep -q enabled")
     # settings merge reaches services.hermes-agent environment.
     machine.succeed("systemctl show hermes-agent -p Environment | grep -q 'HERMES_ACCEPT_HOOKS=1'")
+    # bot derives the package version from the lock tag and overrides the package.
+    machine.succeed("systemctl show hermes-agent -p Environment | grep -q 'HERMES_PACKAGE_VERSION=1.0.2'")
+
+    # mcp: supergateway launcher runs hermes mcp-serve on the configured endpoint.
+    machine.wait_until_succeeds("systemctl list-unit-files hermes-mcp.service | grep -q hermes-mcp.service")
+    machine.succeed("systemctl is-enabled hermes-mcp.service | grep -q enabled")
+    machine.succeed("systemctl is-active --quiet hermes-mcp.service")
+    machine.succeed("systemctl show hermes-mcp -p User | grep -q 'User=hermes-mcp'")
+    machine.succeed("systemctl show hermes-mcp -p Group | grep -q 'Group=hermes'")
+    machine.succeed("id hermes-mcp | grep -q 'groups=.*\\bhermes\\b'")
+    machine.succeed("systemctl show hermes-mcp -p Environment | grep -q 'HERMES_HOME=/var/lib/hermes/.hermes'")
+    # supergateway args live in the launcher script, not the unit file.
+    machine.succeed("grep -rq -- '--outputTransport streamableHttp' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
+    machine.succeed("grep -rq -- '--port 16617' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
+    machine.succeed("grep -rqF -- '--host localhost' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
+    machine.succeed("grep -rq -- '--streamableHttpPath /mcp' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
+    machine.succeed("grep -rq 'mcp-serve' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
+    machine.succeed("! grep -rq 'apiKey' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
+    machine.succeed("systemctl show hermes-mcp -p KillMode | grep -q 'KillMode=control-group'")
+    machine.succeed("systemctl show hermes-mcp -p ProtectSystem | grep -q strict")
+
+    # Live MCP round-trip: Streamable HTTP initialize, tools/list, tools/call.
+    machine.wait_for_open_port(16617)
+    machine.succeed(
+      "mcp-probe http://localhost:16617/mcp "
+      + "| tee /tmp/probe.out "
+      + "&& grep -q 'hermes-stub' /tmp/probe.out "
+      + "&& grep -q 'tools: echo' /tmp/probe.out "
+      + "&& grep -q 'echo:hello' /tmp/probe.out"
+    )
+
+    mcpOff.start()
+    mcpOff.fail("systemctl is-active --quiet hermes-mcp.service")
+    mcpOff.succeed("! systemctl list-unit-files hermes-mcp.service | grep -q hermes-mcp.service")
 
     botOff.start()
     botOff.fail("systemctl is-active --quiet hermes-agent.service")
