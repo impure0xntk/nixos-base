@@ -44,17 +44,31 @@ let
   # with the same HERMES_HOME the gateway uses, not a fresh ~/.hermes.
   mcpEnv = {
     HERMES_HOME = hermesHome;
+    # hermes's get_container_exec_info() only reads
+    # HERMES_HOME/.container-mode when it believes it is NOT already
+    # inside a container; its detector covers docker/podman/lxc/
+    # kubernetes markers but not systemd-nspawn, so inside a NixOS
+    # container the read happens anyway and a PermissionError there
+    # (or an unreadable plugins/ dir) aborts startup. HERMES_DEV=1
+    # makes that check return None before any file access; it has no
+    # other reader in hermes 1.0.2, and container routing is handled
+    # by the gateway's own container.enable, not by this server.
+    HERMES_DEV = "1";
     HOME = stateDir;
   };
 
   # Streamable HTTP only, on /mcp. No auth key: the closed-network reverse
   # proxy is the gate, so supergateway is started without --apiKeyFile.
-  # The service user differs from the gateway user; the unit's
-  # SupplementaryGroups adds the gateway group, because HERMES_HOME is
-  # group-writable (2770) and resolves membership only for the process,
-  # unlike the user's extraGroups which systemd ignores for User= services.
-  mcpUser = "hermes-mcp";
-  mcpGroup = "hermes";
+  # mcp-serve runs as the gateway user itself, not a side user sharing the
+  # gateway group: HERMES_HOME is 2770 user:group, and a second user only
+  # gets in through the group door (Group=/SupplementaryGroups=), which
+  # systemd-nspawn's user-namespace id-mapping drops for container units
+  # (the supplementary GID never reaches the process, so the child hermes
+  # dies with EACCES on HERMES_HOME/.container-mode and plugins/ even
+  # though the unit file says otherwise). Running as `user` removes the
+  # group dependency entirely; the directory owner needs no group check.
+  mcpUser = user;
+  mcpGroup = group;
 
   supergatewayArgs = [
     "--stdio"
@@ -132,10 +146,11 @@ in {
         ExecStart = "${mcpLauncher}/bin/hermes-mcp-supergateway";
         User = mcpUser;
         Group = mcpGroup;
-        # extraGroups on the user def does not apply to a User= service:
-        # systemd sets groups from Group=/SupplementaryGroups= only, so
-        # without this the child hermes gets EACCES on the 2770 HERMES_HOME.
-        SupplementaryGroups = [ group ];
+        # Defense in depth: never let a user-namespace remap turn the
+        # gateway group into nobody (see mcpUser above). Explicit false
+        # keeps the nominal group mapping even if a future hardening
+        # default flips PrivateUsers on for this unit.
+        PrivateUsers = false;
         # Match the gateway's UMask so files mcp-serve writes stay
         # group-readable/writable for the gateway user.
         UMask = "0007";
@@ -160,14 +175,8 @@ in {
       };
     };
 
-    users.users.${mcpUser} = lib.mkIf mcpCfg.enable {
-      isSystemUser = true;
-      group = mcpGroup;
-      home = stateDir;
-      shell = pkgs.bashInteractive;
-    };
-
-    users.groups.${mcpGroup} = lib.mkIf mcpCfg.enable { };
+    # No separate hermes-mcp user: the unit runs as the gateway user
+    # (mcpUser above), which upstream creates when createUser is on.
 
     # ProtectSystem=strict + ReadWritePaths=[stateDir] needs the
     # directory to exist at namespace setup; create it if the

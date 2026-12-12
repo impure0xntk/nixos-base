@@ -78,15 +78,41 @@ let
     cat > $out/bin/hermes <<'EOS'
     #!/bin/sh
     exec ${pkgs.python3}/bin/python3 -u -c '
-    import json, sys
+    import json, os, sys
     def send(obj):
         sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
+    # Reproduce the real hermes startup touches before answering
+    # initialize: get_container_exec_info() reads HERMES_HOME/
+    # .container-mode unless HERMES_DEV=1 (and only swallows
+    # FileNotFoundError), and plugin discovery lists HERMES_HOME/
+    # plugins. In the oci-arm container the process could not traverse
+    # the 2770 HERMES_HOME at all, so both failed with EACCES: the first killed
+    # the child, the second silently dropped every plugin (including
+    # mcp-serve itself). Touch both here like the real binary does, so
+    # a permission regression fails the probe instead of passing.
+    # The touches run on the first request, not at import time: the
+    # parent forwarder spawns the child at startup, before the test has
+    # created .container-mode/plugins, so an import-time listdir would
+    # fail with FileNotFoundError on a healthy unit. The real binary
+    # does its touches when the mcp-serve command runs (after the
+    # gateway activation has created them), which is the first request
+    # here. stderr is the only channel the parent forwarder leaves
+    # alone (stdout is the JSON-RPC pipe), so report touches there.
+    _home = os.environ.get("HERMES_HOME", "")
+    print("stub hermes: HERMES_HOME=%r HERMES_DEV=%r euid=%s egid=%s groups=%s" % (_home, os.environ.get("HERMES_DEV"), os.geteuid(), os.getegid(), os.getgroups()), file=sys.stderr, flush=True)
+    def _startup_touches():
+        if _home and os.environ.get("HERMES_DEV") != "1":
+            with open(os.path.join(_home, ".container-mode"), "r", encoding="utf-8-sig") as _f:
+                _f.read()
+        if _home:
+            os.listdir(os.path.join(_home, "plugins"))
     def call_tool(name, args):
         if name == "echo":
             text = "echo:" + str(args.get("text", ""))
         else:
             text = name + "-result"
         return {"content": [{"type": "text", "text": text}]}
+    _touched = [False]
     while True:
         line = sys.stdin.readline()
         if not line:
@@ -95,6 +121,9 @@ let
             req = json.loads(line)
         except Exception:
             continue
+        if not _touched[0]:
+            _touched[0] = True
+            _startup_touches()
         method = req.get("method"); rid = req.get("id")
         if method == "initialize":
             send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "hermes-stub", "version": "1.0"}}})
@@ -148,7 +177,10 @@ let
     path = opt("--streamableHttpPath", "/mcp")
     if transport != "streamableHttp":
         print("stub: unsupported transport " + str(transport), file=sys.stderr); sys.exit(2)
-    child = subprocess.Popen(stdio_cmd, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    # stderr inherits the service log (systemd journal), so the child
+    # startup report and tracebacks stay visible alongside the
+    # forwarder own messages instead of being discarded.
+    child = subprocess.Popen(stdio_cmd, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, text=True, bufsize=1)
     lock = threading.Lock()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *a):
@@ -343,13 +375,16 @@ pkgsWithSupergateway.testers.runNixOSTest {
     machine.wait_until_succeeds("systemctl list-unit-files hermes-mcp.service | grep -q hermes-mcp.service")
     machine.succeed("systemctl is-enabled hermes-mcp.service | grep -q enabled")
     machine.succeed("systemctl is-active --quiet hermes-mcp.service")
-    machine.succeed("systemctl show hermes-mcp -p User | grep -q 'User=hermes-mcp'")
+    # mcp-serve runs as the gateway user (see bot module): the old
+    # side-user + SupplementaryGroups arrangement let the unit file
+    # claim group membership the process never actually had inside the
+    # nspawn container, so the child died on HERMES_HOME access.
+    machine.succeed("systemctl show hermes-mcp -p User | grep -q 'User=hermes'")
     machine.succeed("systemctl show hermes-mcp -p Group | grep -q 'Group=hermes'")
-    # extraGroups on the user def does not apply to a User= service; the
-    # gateway group must come from SupplementaryGroups on the unit, or
-    # the child hermes gets EACCES on the 2770 HERMES_HOME (and passes
-    # `id` while still failing at runtime).
-    machine.succeed("systemctl show hermes-mcp -p SupplementaryGroups | grep -q 'SupplementaryGroups=hermes'")
+    # HERMES_DEV=1 short-circuits the .container-mode read in
+    # get_container_exec_info() before any file access.
+    machine.succeed("systemctl show hermes-mcp -p Environment | grep -q 'HERMES_DEV=1'")
+    machine.succeed("systemctl show hermes-mcp -p PrivateUsers | grep -q 'PrivateUsers=no'")
     machine.succeed("systemctl show hermes-mcp -p UMask | grep -q 'UMask=0007'")
     machine.succeed("systemctl show hermes-mcp -p Environment | grep -q 'HERMES_HOME=/var/lib/hermes/.hermes'")
     # supergateway args live in the launcher script, not the unit file.
@@ -361,6 +396,19 @@ pkgsWithSupergateway.testers.runNixOSTest {
     machine.succeed("! grep -rq 'apiKey' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
     machine.succeed("systemctl show hermes-mcp -p KillMode | grep -q 'KillMode=control-group'")
     machine.succeed("systemctl show hermes-mcp -p ProtectSystem | grep -q strict")
+
+    # Fixture for the child hermes startup touches (see stub): the real
+    # module's tmpfiles/activation create HERMES_HOME/plugins (2770)
+    # and, only with container.enable, install .container-mode (0644,
+    # upstream activation). The stub module stands in neither, so
+    # create the files the way upstream would, owned by the gateway
+    # user, then restart hermes-mcp so the child runs against them.
+    # With HERMES_DEV=1 the .container-mode read is skipped entirely;
+    # the plugins list must still succeed as user hermes.
+    machine.succeed("install -d -m 2770 -o hermes -g hermes /var/lib/hermes/.hermes/plugins")
+    machine.succeed("printf 'backend=docker\\n' | install -o hermes -g hermes -m 0644 /dev/stdin /var/lib/hermes/.hermes/.container-mode")
+    machine.succeed("systemctl restart hermes-mcp.service")
+    machine.wait_until_succeeds("systemctl is-active --quiet hermes-mcp.service")
 
     # MCP client round-trip against hermes-mcp: connect as an MCP
     # client (initialize, tools/list, tools/call) and assert a real
