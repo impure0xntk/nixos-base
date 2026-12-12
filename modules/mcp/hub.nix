@@ -1,3 +1,12 @@
+# MCP hub backed by agentgateway (https://github.com/agentgateway/agentgateway).
+# agentgateway is configured as a static file: gateways.default.port plus
+# one route per group at /groups/<group>/mcp, whose MCP backends hold the
+# group's servers as targets. The file is generated at service start from
+# the per-server JSON configs under my.system.mcp.servers (each server JSON
+# is { url, bearer_token? } for HTTP targets or { command, args?, env? }
+# for stdio targets), so no registration RPC is needed. Only MCP is used;
+# LLM/A2A/UI are omitted entirely.
+#
 # Need mcp-server-nix as overlays, NOT module.
 # Because module generates json file on build, so it's not possible to use it as Nix home-manager configuration.
 
@@ -11,58 +20,153 @@ with lib;
 with lib.types;
 let
   cfg = config.my.system.mcp;
-  workingDirectory = "/var/lib/mcpjungle";
+  workingDirectory = "/var/lib/agentgateway";
   environmentVariablesForProxy = lib.optionals (config.my.system.networks.proxy != "") [
     "https_proxy=${config.my.system.networks.proxy}"
     "HTTPS_PROXY=${config.my.system.networks.proxy}"
   ];
-  # All servers in flat structure to prevent duplicate registration
-  allServers = lib.flip lib.concatMapAttrs cfg.serverGroupFiles (groupName: groupConfig:
-    groupConfig.configFiles or {}
+
+  # Manifest of "group<TAB>server<TAB>configFile" rows. A server may
+  # appear in several groups, so rows are per (group, server) pair and
+  # keep the file per group to avoid dedup by attr name.
+  serverManifest = pkgs.writeText "agentgateway-servers.tsv" (
+    lib.concatStringsSep "\n" (
+      lib.flatten (
+        lib.mapAttrsToList (
+          groupName: groupConfig:
+          lib.mapAttrsToList (
+            serverName: serverConfig: "${groupName}\t${serverName}\t${serverConfig.configFile}"
+          ) (groupConfig.configFiles or { })
+        ) cfg.serverGroupFiles
+      )
+    )
+    + "\n"
   );
-  mcpJungleWithRuntime = pkgs.symlinkJoin {
-    name = pkgs.my.mcpjungle.pname;
-    paths = with pkgs; [
-      my.mcpjungle
-
-      # node
-      nodejs
-      # python
-      python3
-      uv
-      # go
-      go
-    ];
-    nativeBuildInputs = with pkgs; [
-      makeWrapper
-    ];
-    postBuild = ''
-      wrapProgram $out/bin/mcpjungle \
-        --add-flags "--registry http://${cfg.hub.host}:${builtins.toString cfg.hub.port}"
-    '';
-  };
-
-  # Original server configuration files (will be transformed at runtime)
-  # Use "cut -d, -fN" to separate name and path in shell script
-  serverFiles = lib.mapAttrsToList (serverName: serverConfig:
-    "${serverName},${serverConfig.configFile}"
-  ) allServers;
 
   # Group to server mapping information
-  groupMapping = lib.flip lib.mapAttrs cfg.serverGroupFiles (groupName: groupConfig:
-    builtins.attrNames (groupConfig.configFiles or {})
+  groupMapping = lib.flip lib.mapAttrs cfg.serverGroupFiles (
+    groupName: groupConfig: builtins.attrNames (groupConfig.configFiles or { })
   );
 
   # Generate group mapping file as derivation
-  groupMappingFile = pkgs.writeText "group-mapping.json" (builtins.toJSON groupMapping);
+  groupMappingFile = pkgs.writeText "agentgateway-group-mapping.json" (builtins.toJSON groupMapping);
+
+  jqFilter = pkgs.writeText "agentgateway-transform.jq" ''
+    def stdio_target:
+      {
+        name: $name,
+        stdio: (
+          { cmd: .command }
+          + (if has("args") then { args: .args } else { } end)
+          + (if has("env") then { env: .env } else { } end)
+        )
+      };
+    def http_target:
+      { name: $name, mcp: { host: .url } }
+      + (
+        if has("bearer_token") then
+          { policies: { backendAuth: { key: .bearer_token } } }
+        else
+          { }
+        end
+      );
+    if has("url") then
+      http_target
+    elif has("command") then
+      stdio_target
+    else
+      empty
+    end
+  '';
+
+  # Auxiliary listeners are pinned off unconditionally: several hubs
+  # often share one network namespace (host + containers) and the
+  # fixed default ports collide there, and nothing here uses
+  # admin/stats/readiness. There is intentionally no option to
+  # re-enable them; add one only together with a use case.
+  auxiliaryListenersOff = {
+    adminAddr = "off";
+    statsAddr = "off";
+    readinessAddr = "off";
+  };
+
+  # Generates the route config at start (so it tracks the store paths of
+  # the server JSON files) and execs the gateway. Multi-target routes
+  # prefix tool names with "<target>_<tool>".
+  launcher = pkgs.writeShellApplication {
+    name = "agentgateway-hub";
+    runtimeInputs = with pkgs; [
+      coreutils
+      jq
+    ];
+    excludeShellChecks = [
+      "SC2016"
+      "SC2155"
+    ];
+    text = ''
+      set -eu
+      state="/var/lib/agentgateway"
+      config="$state/config.json"
+      manifest="${serverManifest}"
+      mapping="${groupMappingFile}"
+      agentgateway="${lib.getExe pkgs.my.agentgateway}"
+
+      # Persisted session key: without it MCP session ids are not
+      # encrypted, and with a fresh one per start every restart
+      # would invalidate all live sessions anyway.
+      if [ ! -s "$state/session.key" ]; then
+        umask 077
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/session.key.tmp"
+        chmod 600 "$state/session.key.tmp"
+        mv "$state/session.key.tmp" "$state/session.key"
+      fi
+      export SESSION_KEY="$(cat "$state/session.key")"
+
+      tmp="$(mktemp)"
+      jq -n --argjson port ${builtins.toString cfg.hub.port} \
+        --argjson aux '${builtins.toJSON auxiliaryListenersOff}' \
+        '{ config: ({ storage: { mode: "readOnly" } } + $aux), gateways: { default: { port: $port } }, routes: [] }' \
+        > "$tmp"
+
+      mapfile -t groups < <(jq -r 'keys[]' "$mapping")
+      for group in "''${groups[@]}"; do
+        targets="$(mktemp)"
+        echo '[]' > "$targets"
+        while IFS=$'\t' read -r row_group row_server row_file; do
+          [ "$row_group" = "$group" ] || continue
+          [ -n "$row_file" ] || continue
+          target="$(jq -c --arg name "$row_server" -f ${jqFilter} "$row_file")"
+          [ -n "$target" ] || continue
+          jq --argjson target "$target" '. + [$target]' "$targets" > "$targets.next"
+          mv "$targets.next" "$targets"
+        done < "$manifest"
+        if [ "$(jq 'length' "$targets")" -gt 0 ]; then
+          route="$(jq -n --arg group "$group" --argjson targets "$(cat "$targets")" \
+            '{ name: ("groups-" + $group), matches: [{ path: { pathPrefix: ("/groups/" + $group + "/mcp") } }], policies: { timeout: { backendRequestTimeout: "120s" } }, backends: [{ mcp: { targets: $targets } }] }')"
+          jq --argjson route "$route" '.routes += [$route]' "$tmp" > "$tmp.next"
+          mv "$tmp.next" "$tmp"
+        fi
+        rm -f "$targets"
+      done
+
+      jq 'if (.routes | length) == 0 then del(.routes) else . end' "$tmp" > "$config.tmp"
+      rm -f "$tmp"
+      # Fail loudly on an invalid generated config instead of
+      # serving per-group 500s from a half-broken gateway.
+      "$agentgateway" --validate-only -f "$config.tmp"
+      mv "$config.tmp" "$config"
+
+      exec "$agentgateway" -f "$config"
+    '';
+  };
 in
 {
   options.my.system.mcp.hub = {
-    enable = mkEnableOption "Whether to enable MCP hub (mcpjungle).";
+    enable = mkEnableOption "Whether to enable MCP hub (agentgateway).";
     host = mkOption {
       type = str;
-      description = "Host for MCP hub server.";
-      default = "127.0.0.1";
+      description = "Host for MCP hub server. Informational only: the gateway binds all interfaces on the configured port.";
+      default = "<SECRET_2>";
     };
     port = mkOption {
       description = "Port number of MCP hub";
@@ -71,162 +175,61 @@ in
     };
     user = lib.mkOption {
       type = types.str;
-      default = "mcpjungle";
-      description = "User account under which mcpjungle run";
+      default = "agentgateway";
+      description = "User account under which agentgateway run";
     };
     group = lib.mkOption {
       type = types.str;
-      default = "mcpjungle";
-      description = "Group under which mcpjungle run";
+      default = "agentgateway";
+      description = "Group under which agentgateway run";
     };
     environmentFiles = mkOption {
       type = lib.types.listOf lib.types.path;
       default = [ ];
-      description = "List of environment files to source before starting mcpjungle.";
+      description = "List of environment files to source before starting agentgateway.";
     };
   };
 
   config = lib.mkIf config.my.system.mcp.hub.enable {
     # For CLI
     environment.systemPackages = [
-      mcpJungleWithRuntime
+      pkgs.my.agentgateway
     ];
 
-    # Create mcpjungle user and group
-    users.users."mcpjungle" = {
-      group = "mcpjungle";
+    # Create agentgateway user and group
+    users.users."agentgateway" = {
+      group = "agentgateway";
       isSystemUser = true;
       home = workingDirectory;
       createHome = true;
     };
-    users.groups."mcpjungle" = {};
+    users.groups."agentgateway" = { };
 
-    systemd.services."mcpjungle" = {
-      description = "mcpjungle server";
+    systemd.services."agentgateway" = {
+      description = "agentgateway MCP hub";
       startLimitIntervalSec = 240;
       startLimitBurst = 5;
-      preStart = ''
-        # Clean up old mcpjungle state completely to prevent stale configurations
-        # from causing server connection failures after reconfiguration
-        ${pkgs.coreutils}/bin/rm -rf ${workingDirectory} 2>/dev/null || true
-        ${pkgs.coreutils}/bin/mkdir -p ${workingDirectory}/servers
-        ${pkgs.coreutils}/bin/chown ${cfg.hub.user}:${cfg.hub.group} ${workingDirectory}
-        ${pkgs.coreutils}/bin/chmod 700 ${workingDirectory}
-      '';
-      postStart = let
-        jqFilter = pkgs.writeText "mcpjungle-transform.jq" ''
-          . as $orig | {
-            name: $name,
-            description: "MCP server: \($name)",
-            transport: (
-              if $orig | has("url") then "streamable_http"
-              elif $orig | has("command") then "stdio"
-              else null end
-            ),
-            url: (if $orig | has("url") then $orig.url else null end),
-            command: (if $orig | has("command") then $orig.command else null end),
-            args: (if $orig | has("args") then $orig.args else null end),
-            env: (if $orig | has("env") then $orig.env else null end),
-            bearer_token: (if $orig | has("bearer_token") then $orig.bearer_token else null end)
-          } | del(.[] | nulls)
-        '';
-        script = pkgs.writeShellApplication {
-          name = "setup-mcpjungle";
-          runtimeInputs = with pkgs; [
-            gnugrep
-            gnused
-            coreutils
-            findutils
-            jq
-            mcpJungleWithRuntime
-            my.wait-for-it
-            bash
-          ];
-          excludeShellChecks = [ "SC2016" "SC2042"];
-          text = ''
-            echo "Waiting for mcpjungle to become available..."
-            wait-for-it localhost:${builtins.toString cfg.hub.port} --strict --timeout=30
-
-            echo "Processing server configurations..."
-            for server in ${lib.concatStringsSep " " serverFiles}; do
-              server_name="$(echo $server | cut -d, -f1)"
-              server_file="$(echo $server | cut -d, -f2)"
-              echo "Processing server: $server_name"
-
-              # Transform config using jq
-              temp_file="$(mktemp "/tmp/mcpjungle-server-$server_name-XXXXXX.json")"
-              jq -c --arg name "$server_name" -f ${jqFilter} "$server_file" > "$temp_file"
-
-              echo "Registering transformed config: $temp_file"
-              mcpjungle register -c "$temp_file" || true
-              rm -f "$temp_file"
-            done
-
-            echo "Server registration complete"
-
-            # Reset Tool Groups
-            echo "Resetting existing groups..."
-            { mcpjungle list groups 2>&1 | grep -E "^[0-9]+.*" | cut -d" " -f 2 \
-              | xargs -I{} mcpjungle delete group {}; } || true
-
-            # Create Tool Groups based on group mapping
-            group_mapping_file="${groupMappingFile}"
-            echo "Processing group mappings from $group_mapping_file"
-
-            if [ -f "$group_mapping_file" ]; then
-              # Get all group names
-              groups=$(jq -r 'keys[]' "$group_mapping_file")
-
-              # Process each group
-              for group_name in $groups; do
-                echo "Creating group: $group_name"
-                # Get server names for this group
-                servers=$(jq -r --arg group "$group_name" '.[$group][]' "$group_mapping_file")
-                tools=()
-
-                # Collect enabled tools from each server in the group
-                for server_name in $servers; do
-                  echo "  Checking tools from server: $server_name"
-                  enabled_output=$({ mcpjungle list tools --server "$server_name" 2>&1 | grep "\[ENABLED\]" | cut -d" " -f 2; } || true)
-                  if [ -n "$enabled_output" ]; then
-                    readarray -O "''${#tools[@]}" -t tools <<< "$enabled_output"
-                  fi
-                done
-
-                # Create group if there are tools
-                if [ ''${#tools[@]} -gt 0 ]; then
-                  temp_json="/tmp/''${group_name}-group.json"
-                  echo "    Creating group JSON: $temp_json"
-                  echo "{\"name\": \"''${group_name}\", \"description\": \"Tool group for ''${group_name}\", \"included_tools\": [" > "$temp_json"
-                  for tool in "''${tools[@]}"; do
-                    echo "\"''${tool}\"," >> "$temp_json"
-                  done
-                  sed -i '$ s/,$/]}/' "$temp_json"
-                  mcpjungle create group -c "$temp_json" || echo "Failed to create group $group_name"
-                  rm -f "$temp_json"
-                else
-                  echo "    No enabled tools found for group: $group_name"
-                fi
-              done
-            else
-              echo "Group mapping file not found: $group_mapping_file"
-            fi
-            echo "Group setup complete"
-          '';
-        };
-      in "${script}/bin/setup-mcpjungle";
       serviceConfig = {
         User = cfg.hub.user;
         Group = cfg.hub.group;
         WorkingDirectory = workingDirectory;
-        ExecStart = "${pkgs.my.mcpjungle}/bin/mcpjungle start --port ${builtins.toString cfg.hub.port}";
-        Environment = environmentVariablesForProxy;
+        ExecStart = "${launcher}/bin/agentgateway-hub";
+        Environment = environmentVariablesForProxy ++ [
+          # stdio children are spawned by the gateway with PATH lookup,
+          # so the runtimes servers commonly use must be on PATH.
+          "PATH=${
+            lib.makeBinPath [
+              pkgs.nodejs
+              pkgs.python3
+              pkgs.uv
+              pkgs.go
+            ]
+          }:/run/current-system/sw/bin:/usr/bin:/bin"
+        ];
         EnvironmentFile = cfg.hub.environmentFiles;
         Restart = "on-failure";
         RestartSec = 5;
-        StateDirectory = "mcpjungle";
-        RuntimeDirectory = "mcpjungle";
-        RuntimeDirectoryMode = "0755";
+        StateDirectory = "agentgateway";
         StandardOutput = "journal";
         StandardError = "journal";
       };

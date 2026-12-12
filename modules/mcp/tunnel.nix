@@ -106,7 +106,7 @@ in
 
     # Dedicated user so that an environment file (e.g. a sops secret
     # containing CONTROL_PLANE_API_KEY) can be owned by this service
-    # instead of root, like the mcpjungle hub user in hub.nix.
+    # instead of root, like the agentgateway hub user in hub.nix.
     users.users.tunnel-client = {
       group = "tunnel-client";
       isSystemUser = true;
