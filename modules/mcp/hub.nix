@@ -92,7 +92,12 @@ let
 
   # Generates the route config at start (so it tracks the store paths of
   # the server JSON files) and execs the gateway. Multi-target routes
-  # prefix tool names with "<target>_<tool>".
+  # prefix tool names with "<target>_<tool>". All routes are stateless
+  # (statefulMode defaults to stateful upstream): no session is kept
+  # across requests, so restarts and parallel hubs need no shared
+  # session state. There is intentionally no option to re-enable
+  # stateful mode; add one only together with a use case that needs
+  # cross-request sessions.
   launcher = pkgs.writeShellApplication {
     name = "agentgateway-hub";
     runtimeInputs = with pkgs; [
@@ -111,9 +116,11 @@ let
       mapping="${groupMappingFile}"
       agentgateway="${lib.getExe pkgs.my.agentgateway}"
 
-      # Persisted session key: without it MCP session ids are not
-      # encrypted, and with a fresh one per start every restart
-      # would invalidate all live sessions anyway.
+      # Persisted session key: stateless routes ignore it, but the
+      # gateway warns at startup when no key is configured, so keep
+      # the key to silence that without reintroducing stateful
+      # sessions. A fresh key per start would be as good here, but
+      # persisting it keeps the warning path identical to before.
       if [ ! -s "$state/session.key" ]; then
         umask 077
         head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/session.key.tmp"
@@ -142,7 +149,7 @@ let
         done < "$manifest"
         if [ "$(jq 'length' "$targets")" -gt 0 ]; then
           route="$(jq -n --arg group "$group" --argjson targets "$(cat "$targets")" \
-            '{ name: ("groups-" + $group), matches: [{ path: { pathPrefix: ("/groups/" + $group + "/mcp") } }], policies: { timeout: { backendRequestTimeout: "120s" } }, backends: [{ mcp: { targets: $targets } }] }')"
+            '{ name: ("groups-" + $group), matches: [{ path: { pathPrefix: ("/groups/" + $group + "/mcp") } }], policies: { timeout: { backendRequestTimeout: "120s" } }, backends: [{ mcp: { statefulMode: "stateless", targets: $targets } }] }')"
           jq --argjson route "$route" '.routes += [$route]' "$tmp" > "$tmp.next"
           mv "$tmp.next" "$tmp"
         fi
