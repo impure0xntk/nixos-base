@@ -194,35 +194,80 @@ let
     ' "$@"
   '';
   # Streamable-HTTP MCP client: initialize, tools/list, tools/call.
+  # Asserts inside the probe so a missing or empty response fails the
+  # test directly instead of relying on grep over printed output.
   mcpProbe = pkgs.writeShellScriptBin "mcp-probe" ''
-    exec ${pkgs.python3}/bin/python3 -u -c '
-    import json, sys, urllib.request
-    url = sys.argv[1]
-    session = None
-    def rpc(payload, expect_id=True):
-        global session
-        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-        if session:
-            headers["Mcp-Session-Id"] = session
-        req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method="POST")
+    ${pkgs.python3}/bin/python3 -c '
+    import json, os, sys, urllib.request
+    for k in list(os.environ):
+        if k.lower().endswith("_proxy"):
+            del os.environ[k]
+    os.environ["no_proxy"] = "localhost"
+    os.environ["NO_PROXY"] = "localhost"
+
+    url = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:16617/mcp"
+    session = [None]
+
+    def post(payload):
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(url, data=data, headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        })
+        if session[0]:
+            req.add_header("Mcp-Session-Id", session[0])
         with urllib.request.urlopen(req, timeout=30) as resp:
             sid = resp.headers.get("Mcp-Session-Id")
             if sid:
-                session = sid
+                session[0] = sid
             body = resp.read().decode()
-        if "data:" in body:
-            body = [ln[5:] for ln in body.splitlines() if ln.startswith("data:")][-1]
-        return json.loads(body) if body.strip() else {}
-    init = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "mcp-probe", "version": "1.0"}}})
-    print("init:", json.dumps(init))
-    rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, expect_id=False)
-    lst = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-    print("list:", json.dumps(lst))
-    names = sorted(t["name"] for t in lst["result"]["tools"])
-    print("tools:", ",".join(names))
-    call = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hello"}}})
-    print("call echo:", json.dumps(call))
-    ' "$@"
+        results = []
+        for line in body.splitlines():
+            line = line.strip()
+            if line.startswith("data:"):
+                results.append(json.loads(line[5:].strip()))
+            elif line.startswith("{"):
+                results.append(json.loads(line))
+        return results
+
+    def call(mid, method, params=None):
+        payload = {"jsonrpc": "2.0", "id": mid, "method": method}
+        if params is not None:
+            payload["params"] = params
+        return post(payload)
+
+    def notify(method):
+        post({"jsonrpc": "2.0", "method": method})
+
+    def result_of(responses, mid):
+        for r in responses:
+            if r.get("id") == mid and "result" in r:
+                return r["result"]
+            if r.get("id") == mid and "error" in r:
+                raise AssertionError("MCP error for id=%s: %s" % (mid, r.get("error")))
+        raise AssertionError("no result for id=%s in %s" % (mid, responses))
+
+    init = result_of(call(1, "initialize", {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {"name": "mcp-probe", "version": "1.0"},
+    }), 1)
+    assert init.get("serverInfo", {}).get("name") == "hermes-stub", init
+    assert init.get("protocolVersion"), init
+    notify("notifications/initialized")
+
+    listed = result_of(call(2, "tools/list"), 2)
+    names = sorted(t["name"] for t in listed.get("tools", []))
+    assert names == ["echo"], names
+
+    called = result_of(call(3, "tools/call", {
+        "name": "echo",
+        "arguments": {"text": "hello"},
+    }), 3)
+    texts = [c.get("text", "") for c in called.get("content", [])]
+    assert texts == ["echo:hello"], texts
+    print("MCP_PROBE_OK", names, texts)
+    '
   '';
   pkgsWithSupergateway = pkgs.extend (
     final: prev: {
@@ -300,7 +345,12 @@ pkgsWithSupergateway.testers.runNixOSTest {
     machine.succeed("systemctl is-active --quiet hermes-mcp.service")
     machine.succeed("systemctl show hermes-mcp -p User | grep -q 'User=hermes-mcp'")
     machine.succeed("systemctl show hermes-mcp -p Group | grep -q 'Group=hermes'")
-    machine.succeed("id hermes-mcp | grep -q 'groups=.*\\bhermes\\b'")
+    # extraGroups on the user def does not apply to a User= service; the
+    # gateway group must come from SupplementaryGroups on the unit, or
+    # the child hermes gets EACCES on the 2770 HERMES_HOME (and passes
+    # `id` while still failing at runtime).
+    machine.succeed("systemctl show hermes-mcp -p SupplementaryGroups | grep -q 'SupplementaryGroups=hermes'")
+    machine.succeed("systemctl show hermes-mcp -p UMask | grep -q 'UMask=0007'")
     machine.succeed("systemctl show hermes-mcp -p Environment | grep -q 'HERMES_HOME=/var/lib/hermes/.hermes'")
     # supergateway args live in the launcher script, not the unit file.
     machine.succeed("grep -rq -- '--outputTransport streamableHttp' /nix/store/*hermes-mcp-supergateway/bin/hermes-mcp-supergateway")
@@ -312,15 +362,13 @@ pkgsWithSupergateway.testers.runNixOSTest {
     machine.succeed("systemctl show hermes-mcp -p KillMode | grep -q 'KillMode=control-group'")
     machine.succeed("systemctl show hermes-mcp -p ProtectSystem | grep -q strict")
 
-    # Live MCP round-trip: Streamable HTTP initialize, tools/list, tools/call.
+    # MCP client round-trip against hermes-mcp: connect as an MCP
+    # client (initialize, tools/list, tools/call) and assert a real
+    # response comes back. This is the user-visible failure mode from
+    # oci-arm (child hermes dies on HERMES_HOME access before answering),
+    # which unit-state checks alone cannot catch.
     machine.wait_for_open_port(16617)
-    machine.succeed(
-      "mcp-probe http://localhost:16617/mcp "
-      + "| tee /tmp/probe.out "
-      + "&& grep -q 'hermes-stub' /tmp/probe.out "
-      + "&& grep -q 'tools: echo' /tmp/probe.out "
-      + "&& grep -q 'echo:hello' /tmp/probe.out"
-    )
+    machine.succeed("mcp-probe http://localhost:16617/mcp | grep -q MCP_PROBE_OK")
 
     mcpOff.start()
     mcpOff.fail("systemctl is-active --quiet hermes-mcp.service")

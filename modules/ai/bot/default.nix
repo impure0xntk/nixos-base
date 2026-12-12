@@ -49,8 +49,10 @@ let
 
   # Streamable HTTP only, on /mcp. No auth key: the closed-network reverse
   # proxy is the gate, so supergateway is started without --apiKeyFile.
-  # The service user differs from the gateway user; it shares the gateway
-  # group because HERMES_HOME is group-writable (2770).
+  # The service user differs from the gateway user; the unit's
+  # SupplementaryGroups adds the gateway group, because HERMES_HOME is
+  # group-writable (2770) and resolves membership only for the process,
+  # unlike the user's extraGroups which systemd ignores for User= services.
   mcpUser = "hermes-mcp";
   mcpGroup = "hermes";
 
@@ -130,6 +132,13 @@ in {
         ExecStart = "${mcpLauncher}/bin/hermes-mcp-supergateway";
         User = mcpUser;
         Group = mcpGroup;
+        # extraGroups on the user def does not apply to a User= service:
+        # systemd sets groups from Group=/SupplementaryGroups= only, so
+        # without this the child hermes gets EACCES on the 2770 HERMES_HOME.
+        SupplementaryGroups = [ group ];
+        # Match the gateway's UMask so files mcp-serve writes stay
+        # group-readable/writable for the gateway user.
+        UMask = "0007";
         Restart = "on-failure";
         RestartSec = 5;
         # mcp-serve spawns hermes as a child; supergateway must take it down with the service.
@@ -154,10 +163,6 @@ in {
     users.users.${mcpUser} = lib.mkIf mcpCfg.enable {
       isSystemUser = true;
       group = mcpGroup;
-      # Must be a group member (primary group above): HERMES_HOME is
-      # group-writable 2770 hermes:hermes, so a different primary user
-      # without hermes group membership could not read state.db.
-      extraGroups = [ group ];
       home = stateDir;
       shell = pkgs.bashInteractive;
     };
