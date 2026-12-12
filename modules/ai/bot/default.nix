@@ -56,7 +56,7 @@ let
 
   supergatewayArgs = [
     "--stdio"
-    (lib.escapeShellArg "${hermesExe} mcp-serve")
+    "${hermesExe} mcp-serve"
     "--outputTransport"
     "streamableHttp"
     "--port"
@@ -100,7 +100,7 @@ in {
 
       host = lib.mkOption {
         type = lib.types.str;
-        default = "127.0.0.1";
+        default = "localhost";
         description = "Address supergateway binds to.";
       };
 
