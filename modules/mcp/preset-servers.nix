@@ -211,4 +211,20 @@ in
       NIX_BUILD_OPTIONS = "--no-write-lock-file";
     };
   };
+  nvd = {
+    command = lib.getExe pkgs.my.mcp-server-cve-search-nvd;
+    args = [ ];
+  };
+  circl = {
+    command = lib.getExe pkgs.my.mcp-server-cve-search-circl;
+    args = [ ];
+  };
+  edgartools = {
+    command = lib.getExe pkgs.my.mcp-server-edgartools;
+    args = [ ];
+    env = {
+      # SEC requires a declared identity on EDGAR requests; override per machine.
+      EDGAR_IDENTITY = "Your Name your@example.com";
+    };
+  };
 }
