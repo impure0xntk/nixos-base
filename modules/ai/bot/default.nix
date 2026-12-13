@@ -141,6 +141,9 @@ in {
       package = mkHermesPackage { };
     } // cfg.settings;
 
+    # Timeout workaround
+    systemd.services.hermes-agent.serviceConfig.TimeoutStopSec = lib.mkForce "3min";
+
     # MCP exposure: supergateway (stdio -> HTTP) in front of `hermes mcp-serve`.
     systemd.services.hermes-mcp = lib.mkIf mcpCfg.enable {
       description = "Hermes MCP server (supergateway wrapping hermes mcp-serve)";
