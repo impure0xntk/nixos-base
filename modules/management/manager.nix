@@ -10,7 +10,7 @@ in
       extraHosts = let
         hostStrings = lib.forEach cfg.agents (agent: "${agent.address} ${agent.hostname}");
       in lib.concatStringsSep "\n" hostStrings;
-    } // lib.optionalAttrs cfg.vpn.enable {
+    } // lib.optionalAttrs (cfg.vpn.enable && !(cfg.vpn.tailguard.enable or false)) {
       # VPN
       firewall.allowedUDPPorts = [ cfg.vpn.port ]; # VPN port
       wireguard = {

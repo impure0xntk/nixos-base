@@ -57,6 +57,7 @@ in
   secrets-store-sops = mkTest ./secrets-store/default.nix;
   virtualisation-default = mkTest ./virtualisation/default.nix;
   management-manager = mkTest ./management-manager/default.nix;
+  management-tailguard = mkTest ./management-tailguard/default.nix;
   platform-native-linux = mkTest ./platform-native-linux/default.nix;
   platform-vm = mkTest ./platform-vm/default.nix;
   platform-wsl = mkTest ./platform-wsl/default.nix;

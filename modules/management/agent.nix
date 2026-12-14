@@ -33,7 +33,7 @@ in
     networking = {
       # fail2ban
       nftables.enable = true;
-    } // (lib.optionalAttrs cfg.vpn.enable {
+    } // (lib.optionalAttrs (cfg.vpn.enable && !(cfg.vpn.tailguard.enable or false)) {
       # VPN
       firewall = {
         allowedUDPPorts = [

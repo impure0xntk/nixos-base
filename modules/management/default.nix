@@ -4,6 +4,73 @@ let
   cfgManager = cfg.manager;
   cfgAgent = cfg.agent;
 
+  tailguardOption = {
+    enable = lib.mkEnableOption "Whether to enable TailGuard (WireGuard to Tailscale bridge)";
+    wireguardDevice = lib.mkOption {
+      type = lib.types.str;
+      default = "wg0";
+      description = "WireGuard device name managed by TailGuard.";
+    };
+    tailscaleDevice = lib.mkOption {
+      type = lib.types.str;
+      default = "tailscale0";
+      description = "Tailscale TUN device name.";
+    };
+    tailscalePort = lib.mkOption {
+      type = lib.types.port;
+      default = 41641;
+      description = "UDP port tailscaled listens on.";
+    };
+    clientMode = lib.mkEnableOption "Whether to run Tailscale in client mode";
+    exposeHost = lib.mkEnableOption "Whether to expose this host to Tailscale and WireGuard peers";
+    isolatePeers = lib.mkEnableOption "Whether to isolate WireGuard peers from each other";
+    webuiPort = lib.mkOption {
+      type = lib.types.nullOr lib.types.port;
+      default = null;
+      description = "TCP port for the TailGuard status web UI. Null disables it.";
+    };
+    nameservers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Fallback nameservers for WireGuard peer hostnames.";
+    };
+    authKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Path to a file containing the Tailscale auth key. Null enables interactive login.";
+    };
+    hostname = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Tailscale hostname for this node.";
+    };
+    loginServer = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Custom Tailscale login server URL.";
+    };
+    destIp = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Destination IPs that Tailscale traffic to this node is forwarded to.";
+    };
+    routes = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      description = "Subnet routes to advertise on Tailscale. Null auto-detects from WireGuard AllowedIPs.";
+    };
+    exitNode = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Exit node to use (client mode only).";
+    };
+    extraEnv = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Extra environment variables passed through to TailGuard.";
+    };
+  };
+
   vpnOption = {
     enable = lib.mkEnableOption "Whether to enable VPN settings";
     address = lib.mkOption {
@@ -47,6 +114,7 @@ let
         }
       ];
     };
+    tailguard = tailguardOption;
   };
 in
 {
@@ -117,5 +185,6 @@ in
   imports = [
     ./manager.nix
     ./agent.nix
+    ./tailguard
   ];
 }
