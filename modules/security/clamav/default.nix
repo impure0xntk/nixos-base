@@ -218,8 +218,12 @@ in
           scanAndNotifyCommand = if cfg.notification.enable
             then ''
               TMPFILE="$(mktemp)"
-              ${scanCommand "--log=\"$TMPFILE\""}
-              RETURN_CODE=$?
+              trap 'rm -f "$TMPFILE"' EXIT
+              if ${scanCommand "--log=\"$TMPFILE\""}; then
+                RETURN_CODE=0
+              else
+                RETURN_CODE=$?
+              fi
               cat "$TMPFILE" >&2
               if test $RETURN_CODE -ne 0 && test -s "$TMPFILE"; then
                 if grep "Infected files: 0" "$TMPFILE" >/dev/null; then
