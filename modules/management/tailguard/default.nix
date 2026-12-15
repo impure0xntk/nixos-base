@@ -1,6 +1,16 @@
 { config, lib, pkgs, ... }:
 let
-  cfg = config.my.system.management.agent;
+  mgmt = config.my.system.management;
+  # TailGuard runs on agent or manager: pick the selected role so the
+  # same vpn.tailguard wiring works on both. default.nix asserts the
+  # two roles are mutually exclusive, so at most one is enabled.
+  cfg =
+    if mgmt.agent.enable then
+      mgmt.agent
+    else if mgmt.manager.enable then
+      mgmt.manager
+    else
+      mgmt.agent;
   cfgVpn = cfg.vpn;
   cfgTg = cfgVpn.tailguard;
   # Lazy so evaluation without the nix-pkgs overlay (standalone
@@ -8,26 +18,39 @@ let
   # tailguard units are disabled.
   tgPkg = pkgs.my.tailguard or (throw "pkgs.my.tailguard is missing; apply the nix-pkgs overlay");
 
+  # Keys from *File options are inlined into the runtime copy at unit
+  # start: wg-quick only accepts inline values, so tailguard-run
+  # reads each key file and prints it into the conf (mode 0600). A
+  # *File path doubles as the trigger: wg-quick rejects the file
+  # itself, so it never reaches the conf.
+  tgPrivKeyFile = cfgVpn.privateKeyFile or null;
   tgWgConfDir = "/run/tailguard/wireguard";
+  tgPskFiles = lib.filter (e: e.path != null)
+    (lib.imap0 (i: p: { name = toString i; path = p.presharedKeyFile or null; }) cfgVpn.peers);
   tgStateDir = "/var/lib/tailguard";
   tgSocketDir = "/run/tailguard";
 
-  wgPeersRendered = lib.forEach cfgVpn.peers (p: ''
+  wgPeersRendered = lib.imap0 (i: p: ''
     [Peer]
     PublicKey = ${p.publicKey}
-    ${lib.optionalString (p ? presharedKeyFile) "PresharedKeyFile = ${p.presharedKeyFile}"}
     ${lib.optionalString (p ? presharedKey) "PresharedKey = ${p.presharedKey}"}
+    ${lib.optionalString (p ? presharedKeyFile) "# PresharedKey (from ${p.presharedKeyFile} inlined by tailguard-run)"}
     AllowedIPs = ${lib.concatStringsSep "," (p.allowedIPs or [ ])}
     ${lib.optionalString (p ? endpoint) "Endpoint = ${p.endpoint}"}
     ${lib.optionalString (p ? persistentKeepalive) "PersistentKeepalive = ${toString p.persistentKeepalive}"}
-  '');
+  '') cfgVpn.peers;
 
   # Client-mode WireGuard config consumed by tailguard's wg-quick up.
-  # Keys never enter the Nix store unless the caller passes inline keys;
-  # prefer privateKeyFile / presharedKeyFile which stay as paths.
+  # wg-quick (wg addconf) only accepts inline PrivateKey/PresharedKey
+  # values, not *File paths ("Line unrecognized"), so any *File keys the
+  # caller set are resolved into the runtime copy by tailguard-run
+  # instead (see tgExecStart). The store copy therefore carries no key
+  # material unless the caller passed inline keys; prefer
+  # privateKeyFile / presharedKeyFile which stay as paths.
   tgWgConf = pkgs.writeText "tailguard-wg0.conf" ''
     [Interface]
-    ${lib.optionalString (cfgVpn.privateKeyFile != null) "PrivateKeyFile = ${cfgVpn.privateKeyFile}"}
+    ${lib.optionalString (cfgVpn ? privateKey) "PrivateKey = ${cfgVpn.privateKey}"}
+    ${lib.optionalString (cfgVpn ? privateKeyFile) "# PrivateKey (from ${cfgVpn.privateKeyFile} inlined by tailguard-run)"}
     Address = ${cfgVpn.address}
     ${lib.optionalString (cfgVpn ? port && cfgVpn.port != null) "ListenPort = ${toString cfgVpn.port}"}
     MTU = ${toString cfgVpn.mtu}
@@ -113,8 +136,9 @@ let
 
   # reresolve-dns.sh from wireguard-tools contrib (same rev as the
   # nix-pkgs package previously fetched for the wrapper). Upstream is
-  # bash and calls bare `wg`, so PATH in the wrapper service must
-  # provide it; keep the copy verbatim via replaceVars (mode 0555).
+  # bash (#!/bin/bash does not exist on NixOS) and calls bare `wg`,
+  # so run it through the absolute bash path and keep PATH in the
+  # wrapper service; keep the body verbatim via replaceVars (0555).
   wgToolsSrc = pkgs.fetchFromGitHub {
     owner = "WireGuard";
     repo = "wireguard-tools";
@@ -122,11 +146,14 @@ let
     hash = "sha256-jOFEE9CcCjU52nPO/+ib72rqki7H1qkIinv7Z8yWQBA=";
   };
 
-  tgReresolveDns = mkExecutable (pkgs.replaceVars "${wgToolsSrc}/contrib/reresolve-dns/reresolve-dns.sh" { });
+  tgReresolveDnsContent = pkgs.replaceVars "${wgToolsSrc}/contrib/reresolve-dns/reresolve-dns.sh" { };
+  tgReresolveDns = pkgs.writeShellScriptBin "tailguard-reresolve-dns-inner" ''
+    exec ${lib.getExe pkgs.bash} ${tgReresolveDnsContent} "$@"
+  '';
 
   tgReresolveFile = mkExecutable (pkgs.replaceVars ./reresolve.sh {
     tgWgConfDir = tgWgConfDir;
-    reresolveDns = tgReresolveDns;
+    reresolveDns = lib.getExe tgReresolveDns;
   });
 
   tgReresolve = pkgs.writeShellScriptBin "tailguard-reresolve" ''
@@ -136,8 +163,21 @@ let
   tgExecStart = pkgs.writeShellScriptBin "tailguard-run" ''
     set -eu
     install -d -m 0700 ${tgWgConfDir} ${tgSocketDir}
-    install -m 0600 ${tgWgConf} ${tgWgConfDir}/${cfgTg.wireguardDevice}.conf
-    exec ${tgEntrypoint} "$@"
+    wg_conf="${tgWgConfDir}/${cfgTg.wireguardDevice}.conf"
+    install -m 0600 ${tgWgConf} "$wg_conf"
+    # Inline the *File keys: wg-quick only accepts PrivateKey/PresharedKey
+    # values, so each key file is read into the runtime copy (mode 0600).
+    # Each placeholder comment in the store copy is replaced by the real
+    # key line; inline keys already rendered by the module are untouched.
+    ${lib.optionalString (tgPrivKeyFile != null) ''
+      priv_key="$(cat ${tgPrivKeyFile})"
+      ${pkgs.gnused}/bin/sed -i "s|^# PrivateKey (from .* inlined by tailguard-run)$|PrivateKey = $priv_key|" "$wg_conf"
+    ''}
+    ${lib.concatMapStringsSep "\n" (e: ''
+      psk_${e.name}="$(cat ${e.path})"
+      ${pkgs.gnused}/bin/sed -i "s|^# PresharedKey (from .* inlined by tailguard-run)$|PresharedKey = $psk_${e.name}|" "$wg_conf"
+    '') tgPskFiles}
+    exec ${lib.getExe tgEntrypoint} "$@"
   '';
 
   # Network adjustments formerly in the derivation entrypoint.
@@ -191,13 +231,17 @@ in
 
     networking.firewall.allowedUDPPorts = [ cfgTg.tailscalePort ];
 
-    environment.systemPackages = [ tgPkg ];
+    # wg-quick (invoked by entrypoint.sh) resolves wg/ip/resolvconf
+    # from PATH, so wireguard-tools must be installed even though
+    # networking.wireguard.enable stays false (tailguard owns wg0).
+    environment.systemPackages = [ tgPkg pkgs.wireguard-tools ];
 
     systemd = {
+      # RuntimeDirectory (tailguard + tailguard/wireguard) creates
+      # the run dirs before the namespace bind; tmpfiles only seeds
+      # the state dir here so boot does not race tmpfiles.service.
       tmpfiles.rules = [
         "d ${tgStateDir} 0700 root root -"
-        "d ${tgWgConfDir} 0700 root root -"
-        "d ${tgSocketDir} 0700 root root -"
       ];
       services = {
         tailguard = {
@@ -212,20 +256,36 @@ in
             RestartSec = 5;
             SupplementaryGroups = [ "keys" ];
             # tailguard needs NET_ADMIN, /dev/net/tun and raw iptables access.
+            # No DeviceAllow: WSL has no /dev/net/tun; adding it makes
+            # systemd fail the unit with 226/NAMESPACE. tailscaled falls
+            # back to userspace networking when the TUN device is absent.
             AmbientCapabilities = [ "CAP_NET_ADMIN" "CAP_NET_RAW" ];
             CapabilityBoundingSet = [ "CAP_NET_ADMIN" "CAP_NET_RAW" ];
-            DeviceAllow = [ "/dev/net/tun" ];
             # wg-quick / resolvconf / iptables write outside the Nix store.
+            # Every path must exist at unit start: systemd creates
+            # StateDirectory/RuntimeDirectory and the tmpfiles rules
+            # above; a missing ReadWritePath fails with 226/NAMESPACE.
+            # Runtime copy carries the inlined PrivateKey/PresharedKey values,
+            # so the key files themselves must be readable by the service
+            # user (sops-nix secrets live under the keys group).
+            # No ReadPaths key exists: systemd.exec makes key files
+            # readable via BindReadOnlyPaths (parent dirs via
+            # ReadOnlyPaths). A missing bind target fails the unit
+            # with 226/NAMESPACE, hence the prefix form below.
+            BindReadOnlyPaths = lib.optional (tgPrivKeyFile != null) tgPrivKeyFile
+              ++ lib.map (e: e.path) tgPskFiles;
             ReadWritePaths = [
               tgStateDir
               tgWgConfDir
               tgSocketDir
-              "/etc/wireguard"
               "/etc/resolv.conf"
-              "/var/run/tailscale"
             ];
             StateDirectory = "tailguard";
-            RuntimeDirectory = "tailguard";
+            # systemd creates RuntimeDirectory (and parents) before the
+            # mount namespace bind, so nested dirs must be declared
+            # here; tmpfiles alone races unit start (226 on VM boot).
+            RuntimeDirectory = [ "tailguard" "tailguard/wireguard" ];
+            RuntimeDirectoryMode = "0700";
           };
         };
         tailguard-network = {

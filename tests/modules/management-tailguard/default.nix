@@ -92,9 +92,34 @@ let
     (lib.assertMsg
       (serviceConfig.AmbientCapabilities or [ ] == [ "CAP_NET_ADMIN" "CAP_NET_RAW" ])
       "tailguard: AmbientCapabilities must grant NET_ADMIN and NET_RAW")
+    # No DeviceAllow: WSL has no /dev/net/tun, so allowing it makes
+    # systemd fail the unit with 226/NAMESPACE. Check the TUN path is
+    # not required; tailscaled falls back to userspace when absent.
     (lib.assertMsg
-      (serviceConfig.DeviceAllow or [ ] == [ "/dev/net/tun" ])
-      "tailguard: DeviceAllow must expose /dev/net/tun")
+      (!lib.elem "/dev/net/tun" (serviceConfig.DeviceAllow or [ ]))
+      "tailguard: DeviceAllow must not require /dev/net/tun (226/NAMESPACE on WSL)")
+    (lib.assertMsg
+      (!lib.elem "/etc/wireguard" (serviceConfig.ReadWritePaths or [ ])
+        && !lib.elem "/var/run/tailscale" (serviceConfig.ReadWritePaths or [ ]))
+      "tailguard: ReadWritePaths must only list paths that exist at unit start")
+    # The real home-desktop build evaluated to ReadWritePaths without
+    # /etc/wireguard but with /var/run/tailscale, so assert exact set.
+    (lib.assertMsg
+      (lib.sort (x: y: x < y) (serviceConfig.ReadWritePaths or [ ])
+        == lib.sort (x: y: x < y) [
+          "/run/tailguard"
+          "/run/tailguard/wireguard"
+          "/var/lib/tailguard"
+          "/etc/resolv.conf"
+        ])
+      "tailguard: ReadWritePaths must be exactly the paths created by tmpfiles/systemd")
+    # wg-quick rejects *File key lines, so tailguard-run inlines them;
+    # the key files must be readable (BindReadOnlyPaths; systemd has no
+    # ReadPaths key) or the service fails with 226/NAMESPACE before
+    # wg-quick even runs.
+    (lib.assertMsg
+      (lib.elem "/etc/wireguard/private.key" (serviceConfig.BindReadOnlyPaths or [ ]))
+      "tailguard: privateKeyFile must be readable (BindReadOnlyPaths) for key inlining")
     (lib.assertMsg
       ((unit.environment or { }).WG_DEVICE or "" == "wg0")
       "tailguard: WG_DEVICE must default to wg0")
@@ -134,6 +159,11 @@ let
     (lib.assertMsg
       (!(enabledCfg.networking.wireguard.enable or false))
       "tailguard: plain wg-quick units must stay off when tailguard owns the device")
+    # wg-quick needs wireguard-tools on PATH at runtime even though
+    # networking.wireguard is off; verify the tools are installed.
+    (lib.assertMsg
+      (lib.elem pkgs.wireguard-tools enabledCfg.environment.systemPackages)
+      "tailguard: wireguard-tools must be installed for wg-quick at runtime")
     (lib.assertMsg
       (!(disabled.config.systemd.services ? tailguard)
         && !(disabled.config.systemd.services ? tailguard-network)

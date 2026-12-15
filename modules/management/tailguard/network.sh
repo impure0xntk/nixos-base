@@ -88,9 +88,15 @@ done
 
 # Idempotent rule ensure: check first, append only when missing.
 ensure_rule() {
-  # $1 = iptables binary; rest = rule arguments
+  # $1 = iptables binary; rest = rule arguments (optional leading -t table)
   _bin="$1"; shift
-  if ! "${_bin}" -C "$@" 2>/dev/null; then
+  _table=""
+  if [ "${1:-}" = "-t" ]; then _table="$2"; shift 2; fi
+  if [ -n "${_table}" ]; then
+    if ! "${_bin}" -t "${_table}" -C "$@" 2>/dev/null; then
+      "${_bin}" -t "${_table}" -A "$@" || true
+    fi
+  elif ! "${_bin}" -C "$@" 2>/dev/null; then
     "${_bin}" -A "$@" || true
   fi
 }

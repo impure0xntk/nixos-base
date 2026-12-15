@@ -58,6 +58,7 @@ in
   virtualisation-default = mkTest ./virtualisation/default.nix;
   management-manager = mkTest ./management-manager/default.nix;
   management-tailguard = mkTest ./management-tailguard/default.nix;
+management-tailguard-vm = import ./management-tailguard/vm-test.nix args;
   platform-native-linux = mkTest ./platform-native-linux/default.nix;
   platform-vm = mkTest ./platform-vm/default.nix;
   platform-wsl = mkTest ./platform-wsl/default.nix;
