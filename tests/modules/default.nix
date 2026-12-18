@@ -11,6 +11,7 @@ in
 {
   core-default = mkTest ./core/default.nix;
   ai-content-moderation = mkTest ./ai/content-moderation.nix;
+  ai-stranded-tool-call = mkTest ./ai/stranded-tool-call.nix;
   cloud-oci-agent = mkTest ./cloud/oci.nix;
   knowledgebase-notediscovery = mkTest ./knowledgebase/default.nix;
   security-crypto = mkTest ./security/crypto.nix;

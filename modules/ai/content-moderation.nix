@@ -42,11 +42,6 @@ let
   betterleaksConfigPath =
     if effectiveBetterleaksConfig == null then null else lib.my.toToml effectiveBetterleaksConfig;
 
-  # LiteLLM resolves custom guardrails by importing them, so the package must sit
-  # in the interpreter that runs litellm; PATH alone is not enough.
-  pythonEnv = (pkgs.unstable.python3.withPackages (py: [ guardrail ])).overrideAttrs (_: {
-    ignoreCollisions = true;
-  });
 in
 {
   options.my.system.ai.proxy.contentModeration = {
@@ -107,7 +102,7 @@ in
   };
 
   config = lib.mkIf cfgCm.enable {
-    services.litellm.environment.PYTHONPATH = "${pythonEnv}/${pythonEnv.sitePackages}";
+    my.system.ai.proxy.guardrailPackages = [ guardrail ];
 
     systemd.services.litellm.serviceConfig = {
       # compression.nix already hardens the unit with ProtectSystem=strict, so only

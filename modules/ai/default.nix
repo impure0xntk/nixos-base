@@ -18,6 +18,21 @@ let
     lib.filterAttrs (_: route: route.fallbacks != [ ]) cfg.proxy.routes
   );
 
+  attachDeploymentGuardrails =
+    model:
+    let
+      litellmParams = model.litellm_params or { };
+      existing = litellmParams.guardrails or [ ];
+      existingList =
+        if builtins.isList existing then existing else lib.optional (existing != null) existing;
+    in
+    model
+    // {
+      litellm_params = litellmParams // {
+        guardrails = lib.unique (existingList ++ cfg.proxy.deploymentGuardrails);
+      };
+    };
+
   settingsDefault = {
     litellm_settings = {
       num_retries = 3;
@@ -47,7 +62,22 @@ let
   settingsTop = lib.optionalAttrs (cfg.proxy.guardrails != [ ]) {
     guardrails = cfg.proxy.guardrails;
   };
-  settingsAll = lib.recursiveUpdate settingsDefault cfg.proxy.settings // settingsTop;
+  settingsMerged = lib.recursiveUpdate settingsDefault cfg.proxy.settings;
+  settingsWithDeploymentGuardrails =
+    if cfg.proxy.deploymentGuardrails == [ ] then
+      settingsMerged
+    else
+      settingsMerged
+      // {
+        model_list = map attachDeploymentGuardrails (settingsMerged.model_list or [ ]);
+      };
+  settingsAll = settingsWithDeploymentGuardrails // settingsTop;
+
+  guardrailPythonEnv =
+    (pkgs.unstable.python3.withPackages (py: cfg.proxy.guardrailPackages)).overrideAttrs
+      (_: {
+        ignoreCollisions = true;
+      });
 in
 {
   options.my.system.ai = {
@@ -72,6 +102,18 @@ in
     default = [ ];
     description = "LiteLLM guardrail entries contributed by the ai submodules.";
   };
+      # Some guardrails (for example post_call deployment hooks) only run when
+      # the selected deployment carries their name in litellm_params.guardrails.
+      deploymentGuardrails = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "Guardrail names attached to every LiteLLM model deployment.";
+      };
+      guardrailPackages = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [ ];
+        description = "Python packages providing LiteLLM custom guardrails.";
+      };
   settings = lib.mkOption {
         type = lib.types.attrs;
         default = { };
@@ -127,6 +169,7 @@ in
     ./local.nix
     ./compression.nix
     ./content-moderation.nix
+    ./stranded-tool-call.nix
   ];
 
   config = lib.mkIf cfg.enable {
@@ -151,6 +194,9 @@ in
 
         CHATGPT_TOKEN_DIR = "/var/lib/litellm/chatgpt";
       }
+      // (lib.optionalAttrs (cfg.proxy.guardrailPackages != [ ]) {
+        PYTHONPATH = "${guardrailPythonEnv}/${guardrailPythonEnv.sitePackages}";
+      })
       // (lib.optionalAttrs (cfgProxy != "") {
         HTTPS_PROXY = cfgProxy;
       });
