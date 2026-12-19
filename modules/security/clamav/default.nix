@@ -190,6 +190,8 @@ in
     # Official config cannot set only clamdscan.
     systemd.timers.clamdscan = lib.mkIf config.services.clamav.scanner.enable {
       description = "Timer for ClamAV virus scanner";
+      requires = [ "clamav-daemon.service" ];
+      after = [ "clamav-daemon.service" ];
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = config.services.clamav.scanner.interval;
@@ -211,7 +213,7 @@ in
           scanCommand = additionalOptions: ''
             ${pkgs.systemd}/bin/systemd-cat --identifier=clamdscan \
               ${config.services.clamav.package}/bin/clamdscan \
-              --multiscan --fdpass --infected --allmatch \
+              --multiscan --fdpass --infected \
               --move=${quarantineDirectory} \
               ${additionalOptions} \
               ${lib.concatStringsSep " " config.services.clamav.scanner.scanDirectories}'';
