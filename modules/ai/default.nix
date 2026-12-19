@@ -48,9 +48,6 @@ let
     };
     model_list = cfg.proxy.model_list ++ defaultModels;
     router_settings = {
-      base_delay = 3;
-      max_delay = 10;
-      jitter = true;
     }
     // lib.optionalAttrs (model_group_alias != { }) { inherit model_group_alias; }
     // lib.optionalAttrs (fallbacks != [ ]) { inherit fallbacks; };
@@ -114,7 +111,7 @@ in
         default = [ ];
         description = "Python packages providing LiteLLM custom guardrails.";
       };
-  settings = lib.mkOption {
+      settings = lib.mkOption {
         type = lib.types.attrs;
         default = { };
         description = "LiteLLM settings. This outputs to yaml.";
