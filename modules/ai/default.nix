@@ -92,13 +92,13 @@ in
         description = "Port for the LiteLLM API server.";
       };
       # Submodules each contribute their own guardrail entry, so this is a list
-  # option rather than a key inside `settings`: as an attrs key the two
-  # definitions overwrite each other and only the last one survives.
-  guardrails = lib.mkOption {
-    type = lib.types.listOf lib.types.attrs;
-    default = [ ];
-    description = "LiteLLM guardrail entries contributed by the ai submodules.";
-  };
+      # option rather than a key inside `settings`: as an attrs key the two
+      # definitions overwrite each other and only the last one survives.
+      guardrails = lib.mkOption {
+        type = lib.types.listOf lib.types.attrs;
+        default = [ ];
+        description = "LiteLLM guardrail entries contributed by the ai submodules.";
+      };
       # Some guardrails (for example post_call deployment hooks) only run when
       # the selected deployment carries their name in litellm_params.guardrails.
       deploymentGuardrails = lib.mkOption {
