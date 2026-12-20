@@ -1,4 +1,11 @@
-{ config, lib, pkgs, inputs, hermesLockFile ? null, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  inputs,
+  hermesLockFile ? null,
+  ...
+}:
 let
   cfg = config.my.system.ai.bot;
   # Upstream nix/packages.nix never passes `version`, so the derivation
@@ -16,15 +23,40 @@ let
       ((builtins.fromJSON (builtins.readFile hermesLockFile)).nodes."hermes-agent".original.ref or null)
     else
       (inputs.hermes-agent.ref or null);
-  hermesVersionMatch = if hermesRef == null then null else builtins.match "v([0-9]+\\.[0-9]+\\.[0-9]+)" hermesRef;
+  hermesVersionMatch =
+    if hermesRef == null then null else builtins.match "v([0-9]+\\.[0-9]+\\.[0-9]+)" hermesRef;
+  # Dependency groups resolved from the pinned hermes-agent pyproject.toml.
+  # hermes's uv2nix workspace resolves them into the sealed venv, so they
+  # land in the venv rather than being PYTHONPATH-injected like
+  # extraPythonPackages.
+  hermesExtraDependencyGroups = [
+    "messaging"
+    "voice"
+    "edge-tts"
+  ];
+
   # Lazy fn: only fires when cfg.enable, so disabled evaluators keep working
   # (note `callPackage`'s `packages` are also lazy).
-  mkHermesPackage = _:
+  mkHermesPackage =
+    _:
     if hermesVersionMatch == null then
       throw "my.system.ai.bot requires inputs.hermes-agent pinned to a vX.Y.Z release tag (e.g. github:NousResearch/hermes-agent/v1.0.2), got ref=${toString hermesRef}; a tagless pin would stamp baseVersion 0.0.0 and block requires_hermes plugins"
     else
-      inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+      # Upstream's default package is `full` (every optional group). Start
+      # from `minimal` (core deps only) and add just messaging/voice/edge-tts
+      # so a default bot install does not drag in every provider, TTS engine
+      # and workspace integration.
+      let
+        base =
+          if cfg.useFullPackage then
+            inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default
+          else
+            inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.minimal;
+      in
+      base.override {
         version = builtins.head hermesVersionMatch;
+        extraDependencyGroups =
+          if cfg.useFullPackage then [ ] else hermesExtraDependencyGroups ++ cfg.extraDependencyGroups;
       };
 
   hermesPkg = mkHermesPackage { };
@@ -94,7 +126,8 @@ let
     export HOME=${lib.escapeShellArg stateDir}
     exec ${lib.getExe pkgs.my.supergateway} ${lib.escapeShellArgs supergatewayArgs}
   '';
-in {
+in
+{
   imports = [ inputs.hermes-agent.nixosModules.default ];
 
   options.my.system.ai.bot = {
@@ -106,6 +139,29 @@ in {
       description = ''
         Additional settings for Hermes Agent, merged into services.hermes-agent.
         Hermes config.yaml settings go in settings.settings.
+      '';
+    };
+
+    # Extra pyproject optional-dependency groups added on top of the default
+    # messaging/voice/edge-tts set. Each name must exist in hermes-agent's
+    # pyproject.toml [project.optional-dependencies].
+    extraDependencyGroups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Additional Hermes optional dependency groups included in the sealed
+        Python venv, on top of the default messaging/voice/edge-tts.
+      '';
+      example = [ "honcho" ];
+    };
+
+    # Full package (every optional group) instead of the minimal default.
+    useFullPackage = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Use upstream's default `full` package instead of packages.minimal
+        plus messaging/voice/edge-tts.
       '';
     };
 
@@ -139,7 +195,8 @@ in {
       enable = true;
       # Lazy: package only forced when cfg.enable (see mkHermesPackage).
       package = mkHermesPackage { };
-    } // cfg.settings;
+    }
+    // cfg.settings;
 
     # Timeout workaround
     systemd.services.hermes-agent.serviceConfig.TimeoutStopSec = lib.mkForce "3min";

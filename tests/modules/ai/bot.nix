@@ -62,8 +62,9 @@ let
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
           ExecStart = "${pkgs.coreutils}/bin/true";
-          Environment = lib.mapAttrsToList (n: v: "${n}=${v}") config.services.hermes-agent.environment
-            ++ [ "HERMES_PACKAGE_VERSION=${config.services.hermes-agent.package.version}" ];
+          Environment = lib.mapAttrsToList (n: v: "${n}=${v}") config.services.hermes-agent.environment ++ [
+            "HERMES_PACKAGE_VERSION=${config.services.hermes-agent.package.version}"
+          ];
         }
         // lib.optionalAttrs (config.services.hermes-agent.environmentFiles != [ ]) {
           EnvironmentFile = config.services.hermes-agent.environmentFiles;
@@ -72,97 +73,116 @@ let
     };
   };
   # Real package exposes callPackage-style `override { version; }` (see
-  # nix/hermes-agent.nix); runCommand only has overrideAttrs, so add one.
-  hermesStubPackageBase = pkgs.runCommand "hermes-agent-stub-0.0.0" { } ''
-    mkdir -p $out/bin
-    cat > $out/bin/hermes <<'EOS'
-    #!/bin/sh
-    exec ${pkgs.python3}/bin/python3 -u -c '
-    import json, os, sys
-    def send(obj):
-        sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
-    # Reproduce the real hermes startup touches before answering
-    # initialize: get_container_exec_info() reads HERMES_HOME/
-    # .container-mode unless HERMES_DEV=1 (and only swallows
-    # FileNotFoundError), and plugin discovery lists HERMES_HOME/
-    # plugins. In the oci-arm container the process could not traverse
-    # the 2770 HERMES_HOME at all, so both failed with EACCES: the first killed
-    # the child, the second silently dropped every plugin (including
-    # mcp-serve itself). Touch both here like the real binary does, so
-    # a permission regression fails the probe instead of passing.
-    # The touches run on the first request, not at import time: the
-    # parent forwarder spawns the child at startup, before the test has
-    # created .container-mode/plugins, so an import-time listdir would
-    # fail with FileNotFoundError on a healthy unit. The real binary
-    # does its touches when the mcp-serve command runs (after the
-    # gateway activation has created them), which is the first request
-    # here. stderr is the only channel the parent forwarder leaves
-    # alone (stdout is the JSON-RPC pipe), so report touches there.
-    _home = os.environ.get("HERMES_HOME", "")
-    print("stub hermes: HERMES_HOME=%r HERMES_DEV=%r euid=%s egid=%s groups=%s" % (_home, os.environ.get("HERMES_DEV"), os.geteuid(), os.getegid(), os.getgroups()), file=sys.stderr, flush=True)
-    def _startup_touches():
-        if _home and os.environ.get("HERMES_DEV") != "1":
-            with open(os.path.join(_home, ".container-mode"), "r", encoding="utf-8-sig") as _f:
-                _f.read()
-        if _home:
-            os.listdir(os.path.join(_home, "plugins"))
-    def call_tool(name, args):
-        if name == "echo":
-            text = "echo:" + str(args.get("text", ""))
-        else:
-            text = name + "-result"
-        return {"content": [{"type": "text", "text": text}]}
-    _touched = [False]
-    while True:
-        line = sys.stdin.readline()
-        if not line:
-            break
-        try:
-            req = json.loads(line)
-        except Exception:
-            continue
-        if not _touched[0]:
-            _touched[0] = True
-            _startup_touches()
-            # Mirror the real slow startup (~4s before the first answer)
-            # so delivery timing matches oci-arm: the gateway must hold
-            # the pending request stream until this answer arrives.
-            import time as _time
-            _time.sleep(4)
-        method = req.get("method"); rid = req.get("id")
-        # Echo the negotiated protocol version back like the real server:
-        # clients pin their expectations (and any GET-stream resumption
-        # behaviour) to it, so a fixed old version would test a path the
-        # real clients never take.
-        _proto = (req.get("params") or {}).get("protocolVersion") or "2024-11-05"
-        if method == "initialize":
-            send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": _proto, "capabilities": {"tools": {}}, "serverInfo": {"name": "hermes-stub", "version": "1.0"}}})
-        elif method == "notifications/initialized":
-            continue
-        elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo", "description": "stub echo tool", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}})
-        elif method == "tools/call":
-            params = req.get("params", {})
-            send({"jsonrpc": "2.0", "id": rid, "result": call_tool(params.get("name", ""), params.get("arguments", {}))})
-        elif rid is not None:
-            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "method not found"}})
-    '
-    EOS
-    chmod +x $out/bin/hermes
-  '';
-  hermesStubPackage = hermesStubPackageBase.overrideAttrs (old: {
-    version = "0.0.0";
-  }) // {
-    override = args:
-      hermesStubPackageBase.overrideAttrs (old: {
-        version = args.version or "0.0.0";
-      });
-  };
+  # nix/hermes-agent.nix). `mkHermesStub name groups` rebuilds the stub so
+  # the selected package name and dependency groups are baked into its
+  # launcher; `override` calls it with the new groups (postInstall is not
+  # used because runCommand drops postInstall output).
+  mkHermesStub =
+    name: groups:
+    pkgs.runCommand "hermes-agent-stub-0.0.0" { } ''
+      mkdir -p $out/bin
+      cat > $out/bin/hermes <<EOS
+      #!/bin/sh
+      # Introspection hook used by the bot test; the real hermes binary
+      # has no such subcommand.
+      if [ "$1" = "stub-info" ]; then
+        echo ${lib.escapeShellArg "${name} groups=${builtins.concatStringsSep "," groups}"}
+        exit 0
+      fi
+      exec ${pkgs.python3}/bin/python3 -u -c '
+      import json, os, sys
+      def send(obj):
+          sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
+      # Reproduce the real hermes startup touches before answering
+      # initialize: get_container_exec_info() reads HERMES_HOME/
+      # .container-mode unless HERMES_DEV=1 (and only swallows
+      # FileNotFoundError), and plugin discovery lists HERMES_HOME/
+      # plugins. In the oci-arm container the process could not traverse
+      # the 2770 HERMES_HOME at all, so both failed with EACCES: the first killed
+      # the child, the second silently dropped every plugin (including
+      # mcp-serve itself). Touch both here like the real binary does, so
+      # a permission regression fails the probe instead of passing.
+      # The touches run on the first request, not at import time: the
+      # parent forwarder spawns the child at startup, before the test has
+      # created .container-mode/plugins, so an import-time listdir would
+      # fail with FileNotFoundError on a healthy unit. The real binary
+      # does its touches when the mcp-serve command runs (after the
+      # gateway activation has created them), which is the first request
+      # here. stderr is the only channel the parent forwarder leaves
+      # alone (stdout is the JSON-RPC pipe), so report touches there.
+      _home = os.environ.get("HERMES_HOME", "")
+      print("stub hermes: HERMES_HOME=%r HERMES_DEV=%r euid=%s egid=%s groups=%s" % (_home, os.environ.get("HERMES_DEV"), os.geteuid(), os.getegid(), os.getgroups()), file=sys.stderr, flush=True)
+      def _startup_touches():
+          if _home and os.environ.get("HERMES_DEV") != "1":
+              with open(os.path.join(_home, ".container-mode"), "r", encoding="utf-8-sig") as _f:
+                  _f.read()
+          if _home:
+              os.listdir(os.path.join(_home, "plugins"))
+      def call_tool(name, args):
+          if name == "echo":
+              text = "echo:" + str(args.get("text", ""))
+          else:
+              text = name + "-result"
+          return {"content": [{"type": "text", "text": text}]}
+      _touched = [False]
+      while True:
+          line = sys.stdin.readline()
+          if not line:
+              break
+          try:
+              req = json.loads(line)
+          except Exception:
+              continue
+          if not _touched[0]:
+              _touched[0] = True
+              _startup_touches()
+              # Mirror the real slow startup (~4s before the first answer)
+              # so delivery timing matches oci-arm: the gateway must hold
+              # the pending request stream until this answer arrives.
+              import time as _time
+              _time.sleep(4)
+          method = req.get("method"); rid = req.get("id")
+          # Echo the negotiated protocol version back like the real server:
+          # clients pin their expectations (and any GET-stream resumption
+          # behaviour) to it, so a fixed old version would test a path the
+          # real clients never take.
+          _proto = (req.get("params") or {}).get("protocolVersion") or "2024-11-05"
+          if method == "initialize":
+              send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": _proto, "capabilities": {"tools": {}}, "serverInfo": {"name": "hermes-stub", "version": "1.0"}}})
+          elif method == "notifications/initialized":
+              continue
+          elif method == "tools/list":
+              send({"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo", "description": "stub echo tool", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}})
+          elif method == "tools/call":
+              params = req.get("params", {})
+              send({"jsonrpc": "2.0", "id": rid, "result": call_tool(params.get("name", ""), params.get("arguments", {}))})
+          elif rid is not None:
+              send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "method not found"}})
+      '
+      EOS
+      chmod +x $out/bin/hermes
+    '';
+  stubPackage =
+    name: groups:
+    (mkHermesStub name groups).overrideAttrs (old: {
+      passthru = (old.passthru or { }) // {
+        override =
+          args:
+          (mkHermesStub name (args.extraDependencyGroups or [ ])).overrideAttrs (old2: {
+            version = args.version or "0.0.0";
+          });
+      };
+    });
+  hermesStubMinimal = stubPackage "minimal" [ ];
+  hermesStubFull = stubPackage "full" [ "all-extras" ];
   hermesStubInputs = {
     hermes-agent = {
       nixosModules.default = hermesStubModule;
       ref = "v1.0.2";
-      packages.${system}.default = hermesStubPackage;
+      packages.${system} = {
+        default = hermesStubFull;
+        minimal = hermesStubMinimal;
+      };
     };
   };
   # mcp renders hermes mcp-serve only through the launcher script.
@@ -372,12 +392,14 @@ pkgsWithSupergateway.testers.runNixOSTest {
   node.specialArgs = {
     inherit lib;
     inputs = hermesStubInputs;
-    hermesLockFile = builtins.toFile "hermes-lock.json" (builtins.toJSON {
-      nodes."hermes-agent".original.ref = "v1.0.2";
-    });
+    hermesLockFile = builtins.toFile "hermes-lock.json" (
+      builtins.toJSON {
+        nodes."hermes-agent".original.ref = "v1.0.2";
+      }
+    );
   };
 
-  nodes.machine = { ... }: {
+  nodes.machine = { config, ... }: {
     imports = [
       self.nixosModules.${system}.mySystemModules
       ../../../modules/ai/bot
@@ -385,7 +407,7 @@ pkgsWithSupergateway.testers.runNixOSTest {
     # Keep the node switchable. core sets system.activatable from
     # mutableSystem, and the VM panics before any test line without it.
     my.system.core.mutableSystem = true;
-    environment.systemPackages = [ mcpProbe ];
+    environment.systemPackages = [ mcpProbe ] ++ [ config.services.hermes-agent.package ];
     my.system.ai.bot = {
       enable = true;
       settings.environment = {
@@ -427,6 +449,9 @@ pkgsWithSupergateway.testers.runNixOSTest {
     machine.succeed("systemctl show hermes-agent -p Environment | grep -q 'HERMES_ACCEPT_HOOKS=1'")
     # bot derives the package version from the lock tag and overrides the package.
     machine.succeed("systemctl show hermes-agent -p Environment | grep -q 'HERMES_PACKAGE_VERSION=1.0.2'")
+    # Default package selection: upstream packages.minimal (core only) with
+    # exactly messaging/voice/edge-tts, not the `full` default.
+    machine.succeed("hermes stub-info | grep -q '^minimal groups=messaging,voice,edge-tts$'")
 
     # mcp: supergateway launcher runs hermes mcp-serve on the configured endpoint.
     machine.wait_until_succeeds("systemctl list-unit-files hermes-mcp.service | grep -q hermes-mcp.service")
