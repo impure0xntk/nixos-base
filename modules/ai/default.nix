@@ -190,6 +190,7 @@ in
         LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY = "true";
 
         CHATGPT_TOKEN_DIR = "/var/lib/litellm/chatgpt";
+        GITHUB_COPILOT_TOKEN_DIR = "/var/lib/litellm/github_copilot";
       }
       // (lib.optionalAttrs (cfg.proxy.guardrailPackages != [ ]) {
         PYTHONPATH = "${guardrailPythonEnv}/${guardrailPythonEnv.sitePackages}";
